@@ -155,6 +155,18 @@ Connect to the login node and run:
 srun -N 1 --container-image=ubuntu:24.04 cat /etc/os-release
 ```
 
+Your home directory is mounted in the container by default, so the job can read and write your files:
+
+```shell
+srun -N 1 --container-image=ubuntu:24.04 ls ~
+```
+
+To run a container without your home directory, add `--no-container-mount-home`:
+
+```shell
+srun -N 1 --container-image=ubuntu:24.04 --no-container-mount-home ls ~
+```
+
 On a GPU instance, the Enroot NVIDIA hook makes the GPUs available in the container:
 
 ```shell
@@ -323,7 +335,7 @@ The recipe writes `/etc/enroot/enroot.conf` based on the example in the [Pyxis s
 | `ENROOT_RUNTIME_PATH` | `/run/enroot/user-$(id -u)` | Working files on tmpfs |
 | `ENROOT_CACHE_PATH` | `/var/lib/enroot/cache/group-$(id -g)` | Image layer cache on the root volume, kept across jobs |
 | `ENROOT_DATA_PATH` | `/tmp/enroot-data/user-$(id -u)` | Container root file systems |
-| `ENROOT_MOUNT_HOME` | `n` | Home directories aren't mounted unless you add `--container-mount-home` |
+| `ENROOT_MOUNT_HOME` | `y` | Home directories are mounted in containers. Add `--no-container-mount-home` to a job to leave them out. The Pyxis example uses `n`. |
 
 On instance types with local NVMe storage, the DLAMI mounts it at `/opt/dlami/nvme`. To put the cache and container file systems there, change `ENROOT_CACHE_PATH` and `ENROOT_DATA_PATH` in the Enroot component, and the matching lines in `/etc/tmpfiles.d/enroot.conf`.
 

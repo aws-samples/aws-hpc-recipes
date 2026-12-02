@@ -226,12 +226,14 @@ Resources:
                       # https://github.com/NVIDIA/pyxis/wiki/Setup
                       # Runtime files go on tmpfs (/run). Container root file systems go in /tmp.
                       # The layer cache goes on the root volume so that it persists across jobs.
+                      # Home directories are mounted by default (the guide's example uses n).
+                      # Users can turn this off for a job with srun --no-container-mount-home.
                       cat > /etc/enroot/enroot.conf <<'EOF'
                       ENROOT_RUNTIME_PATH /run/enroot/user-$(id -u)
                       ENROOT_CACHE_PATH /var/lib/enroot/cache/group-$(id -g)
                       ENROOT_DATA_PATH /tmp/enroot-data/user-$(id -u)
                       ENROOT_SQUASH_OPTIONS -comp zstd -Xcompression-level 3 -b 1M -exit-on-error
-                      ENROOT_MOUNT_HOME n
+                      ENROOT_MOUNT_HOME y
                       ENROOT_RESTRICT_DEV y
                       ENROOT_ROOTFS_WRITABLE y
                       EOF
