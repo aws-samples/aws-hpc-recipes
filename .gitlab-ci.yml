@@ -27,6 +27,10 @@ validate-recipes:
     - python -m scripts.validate_metadata
     - echo "=== Checking partition safety ==="
     - python -m scripts.validate_partitions
+    - echo "=== Checking embedded snippets ==="
+    - python -m scripts.sync_snippets --check
+    - echo "=== Checking Slurm versions ==="
+    - python -m scripts.validate_slurm_versions
     - echo "=== Running ShellCheck (strict for pcs-scripts, advisory elsewhere) ==="
     - python -m scripts.validate_shellcheck
     - echo "=== Running cfn-lint ==="

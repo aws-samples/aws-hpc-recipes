@@ -14,11 +14,13 @@ First, create an S3 bucket. This should be dedicated to your work with the HPC r
 You can configure the destination and path for your HPC recipes library deployment as follows:
 * Set `HPCDK_TAG` to the branch name you are deploying from
 * Set `HPCDK_S3_BUCKET` to the name of your personal bucket
-* Set `HPCDK_PROFILE` to your preferred AWS CLI credentials profile is
+* Set `AWS_PROFILE` to choose AWS CLI credentials. The Makefile defines `HPCDK_PROFILE`, but the `deploy` target doesn't pass it to the AWS CLI.
 
-Here's an example that illustrates all three options:
+Here's an example:
 
-`HPCDK_TAG=develop HPCDK_S3_BUCKET=MYDEVBUCKET HPCDK_PROFILE=yakshaver make deploy`
+`HPCDK_TAG=develop HPCDK_S3_BUCKET=MYDEVBUCKET AWS_PROFILE=yakshaver make deploy`
+
+Always set `HPCDK_S3_BUCKET` and `HPCDK_TAG`. Without them, `make deploy` syncs to `s3://aws-hpc-recipes/main/`, the public prefix, with `--delete`. It uploads every file under an `assets/` directory in your working tree, including untracked and git-ignored files, so check `git status --ignored recipes` first.
 
 This will use AWS credentials from the local profile nicknamed "yakshaver" to deploy assets found under the `recipes` directory to:
 * AWS S3 HTTP URL - https://MYDEVBUCKET.s3.us-east-2.amazonaws.com/develop/

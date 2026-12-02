@@ -22,9 +22,6 @@ Parameters:
     Default: '26.05'
     Description: Major version of Slurm to install
     AllowedValues:
-         - '24.05'
-         - '24.11'
-         - '25.05'
          - '25.11'
          - '26.05'
   PcsSlurmInstallerVersion:

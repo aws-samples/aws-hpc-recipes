@@ -35,6 +35,34 @@ Some ARNs are genuinely partition-specific (e.g., SNS topics owned by AWS in a f
 TopicArn: arn:aws:sns:us-west-2:767397762724:dlami-updates
 ```
 
+## Dynamic references resolve at deploy time
+
+CloudFormation resolves `{{resolve:ssm:...}}` and `{{resolve:secretsmanager:...}}` once, when
+the stack is created or updated. The value then stays fixed until the next stack update.
+Anything that must pick up a newer value later needs the service's own run-time lookup:
+
+```yaml
+# WRONG: the pipeline rebuilds from the AMI that was current at stack creation
+ParentImage: '{{resolve:ssm:/aws/service/pcs/ami/dlami-base-ubuntu2404/x86_64/latest/ami-id}}'
+
+# CORRECT: Image Builder reads the parameter at the start of each build
+ParentImage: 'ssm:/aws/service/pcs/ami/dlami-base-ubuntu2404/x86_64/latest/ami-id'
+```
+
+## Exclusions by partition, Region, or version
+
+Conditions that turn a feature off in a partition, Region, or Slurm version go out of date
+as AWS PCS adds support. For example, getting_started turned off Slurm accounting in GovCloud
+for over a year after AWS PCS supported it there. When you edit a template that has such a
+condition, check that the exclusion still holds before you keep, move, or reword it. Name
+the reason and the date in a comment when you add one.
+
+## Shared code
+
+Code that several templates embed (such as the `PcsAMILookupFn` Lambda) has one source under
+`scripts/snippets/`. Edit that file and run `python -m scripts.sync_snippets`. Don't edit an
+embedded copy. `make validate` fails if a copy differs.
+
 ## Parameter Best Practices
 
 - Use `AllowedValues` for enumerated choices
