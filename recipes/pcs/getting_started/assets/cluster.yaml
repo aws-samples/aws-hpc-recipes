@@ -93,7 +93,7 @@ Parameters:
 Conditions:
   GovCloud: !Equals [!Ref AWS::Partition, 'aws-us-gov']
   China: !Equals [!Ref AWS::Partition, 'aws-cn']
-  # Disabled for older SLurm versions and in GovCloud
+  # Disabled in GovCloud
   HasAccountingSupport: !Not [!Equals [!Ref AWS::Partition, 'aws-us-gov']]
   IsAccountingEnabled: !Equals [!Ref ManagedAccounting, 'enabled']
   IncludeAccountingConfig: !And [!Condition HasAccountingSupport, !Condition IsAccountingEnabled]
