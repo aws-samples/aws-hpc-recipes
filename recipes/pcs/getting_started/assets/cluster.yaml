@@ -93,10 +93,7 @@ Parameters:
 Conditions:
   GovCloud: !Equals [!Ref AWS::Partition, 'aws-us-gov']
   China: !Equals [!Ref AWS::Partition, 'aws-cn']
-  # Disabled in GovCloud
-  HasAccountingSupport: !Not [!Equals [!Ref AWS::Partition, 'aws-us-gov']]
   IsAccountingEnabled: !Equals [!Ref ManagedAccounting, 'enabled']
-  IncludeAccountingConfig: !And [!Condition HasAccountingSupport, !Condition IsAccountingEnabled]
   SetAccountingPolicy: !Not [!Equals [!Ref AccountingPolicyEnforcement, 'none']]
 
 
@@ -250,7 +247,7 @@ Resources:
         SecurityGroupIds:
           - !GetAtt [ PCSSecurityGroup, Outputs.ClusterSecurityGroupId ]
       SlurmConfiguration: !If
-        - IncludeAccountingConfig
+        - IsAccountingEnabled
         - Accounting:
             Mode: STANDARD
             DefaultPurgeTimeInDays: 30
