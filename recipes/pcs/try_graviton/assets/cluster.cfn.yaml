@@ -69,6 +69,9 @@ Parameters:
 
 Conditions:
   GovCloud: !Equals [!Ref AWS::Partition, 'aws-us-gov']
+  # Network topology-aware scheduling (the Topology custom Slurm setting) needs
+  # Slurm 26.05 or later. AWS PCS rejects the setting on earlier versions.
+  TopologyAwareScheduling: !Equals [!Ref SlurmVersion, '26.05']
   China: !Equals [!Ref AWS::Partition, 'aws-cn']
 
 Mappings:
@@ -479,6 +482,17 @@ Resources:
       Name: hpc
       ComputeNodeGroupConfigurations:
         - ComputeNodeGroupId: !GetAtt [PCSNodeGroupCompute1, Id]
+      # Network topology-aware scheduling: AWS PCS reads each node's position in the
+      # Amazon EC2 network and Slurm places the nodes of a multi-node job under the
+      # lowest-level network switch that can hold them. hpc7g.16xlarge supports Amazon EC2
+      # instance topology, so each node gets a full switch path. Only set when the
+      # cluster runs Slurm 26.05.
+      SlurmConfiguration: !If
+        - TopologyAwareScheduling
+        - SlurmCustomSettings:
+            - ParameterName: Topology
+              ParameterValue: network-tree
+        - !Ref AWS::NoValue
 
   PcsAMILookupRole:
     Type: AWS::IAM::Role
