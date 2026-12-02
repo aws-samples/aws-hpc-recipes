@@ -33,10 +33,9 @@ Parameters:
     Type: String
     Default: 26.05
     Description: >
-      Version of Slurm to use. The current sample AMI includes 25.05, 25.11,
-      and 26.05, so any of the three work with the same AMI.
+      Version of Slurm to use. The sample AMI includes 25.11 and 26.05, so
+      either works with the same AMI.
     AllowedValues:
-         - 25.05
          - 25.11
          - 26.05
 
@@ -662,57 +661,27 @@ Resources:
           logger = logging.getLogger()
           logger.setLevel(logging.INFO)
 
-          # Current sample AMIs carry no Slurm version in their name, because one
-          # AMI holds several Slurm versions. You pick the version when you create
-          # the cluster, not when you pick the AMI. These AMIs are Amazon Linux
-          # 2023 only, and their names look like:
+          # Sample AMIs hold several Slurm versions, so their names carry no Slurm
+          # version. You pick the version when you create the cluster, not when you
+          # pick the AMI. The AMIs use Amazon Linux 2023, and their names look like:
           #     aws-pcs-sample_ami-al2023-x86_64-2026-09-10T03-06-47.199Z
-          #
-          # Earlier AMIs name one Slurm version, and versions before 25.11 use
-          # Amazon Linux 2 instead of Amazon Linux 2023:
-          #     aws-pcs-sample_ami-amzn2-x86_64-slurm-25.05-2026-09-07T08-03-31.357Z
-          #
-          # The lookup tries the current scheme first and falls back to the
-          # earlier one, so it works in Regions that do not yet have the new AMIs.
 
-          def resolve_os_for_slurm(requested_os, slurm_version):
-              try:
-                  major, minor = [int(p) for p in slurm_version.split('.')[:2]]
-              except (ValueError, AttributeError):
-                  return requested_os
-              if (major, minor) >= (25, 11):
-                  return 'al2023'
-              return requested_os
-
-          def describe_sample_amis(name_pattern):
+          def get_latest_ami(architecture):
               ec2_client = boto3.client('ec2')
+              prefix = f'aws-pcs-sample_ami-al2023-{architecture}-'
               filters = [
-                  {'Name': 'name', 'Values': [name_pattern]},
+                  {'Name': 'name', 'Values': [f'{prefix}*']},
                   {'Name': 'owner-alias', 'Values': ['amazon']},
                   {'Name': 'state', 'Values': ['available']}
               ]
-              return ec2_client.describe_images(Filters=filters)['Images']
-
-          def latest_image_id(images):
-              if not images:
-                  return None
-              newest = sorted(images, key=lambda x: x['CreationDate'], reverse=True)[0]
-              return newest['ImageId']
-
-          def get_latest_ami(os_name, architecture, slurm_version):
-              # Current scheme. A shared prefix also matches the earlier
-              # slurm-versioned names, so discard those.
-              prefix = f'aws-pcs-sample_ami-al2023-{architecture}-'
-              images = [i for i in describe_sample_amis(f'{prefix}*')
+              # The prefix also matches older single-version AMIs
+              # (aws-pcs-sample_ami-al2023-<arch>-slurm-<version>-...), so discard them.
+              images = [i for i in ec2_client.describe_images(Filters=filters)['Images']
                         if '-slurm-' not in i['Name']]
-              ami_id = latest_image_id(images)
-              if ami_id:
-                  return ami_id, prefix
-
-              # Earlier scheme.
-              legacy_os = resolve_os_for_slurm(os_name, slurm_version)
-              prefix = f'aws-pcs-sample_ami-{legacy_os}-{architecture}-slurm-{slurm_version}'
-              return latest_image_id(describe_sample_amis(f'{prefix}*')), prefix
+              if not images:
+                  return None, prefix
+              newest = sorted(images, key=lambda x: x['CreationDate'], reverse=True)[0]
+              return newest['ImageId'], prefix
 
           def send_response(event, context, response_status, response_data, physical_resource_id=None):
               response_body = {
@@ -746,20 +715,18 @@ Resources:
               
               try:
                   properties = event['ResourceProperties']
-                  os_name = properties.get('OperatingSystem')
                   architecture = properties.get('Architecture')
-                  slurm_version = properties.get('SlurmVersion')
-                  
+
                   # Validate required properties
-                  if not all([os_name, architecture, slurm_version]):
-                      raise ValueError('OperatingSystem, Architecture, and SlurmVersion are required in ResourceProperties')
+                  if not architecture:
+                      raise ValueError('Architecture is required in ResourceProperties')
 
                   # Skip actual work on delete
                   if event['RequestType'] == 'Delete':
                       send_response(event, context, 'SUCCESS', {})
                       return
 
-                  ami_id, ami_name_prefix = get_latest_ami(os_name, architecture, slurm_version)
+                  ami_id, ami_name_prefix = get_latest_ami(architecture)
                   if not ami_id:
                       raise ValueError(f'No AMI found matching prefix: {ami_name_prefix}')
                   logger.info(f'Found AMI {ami_id} with prefix: {ami_name_prefix}')
@@ -783,9 +750,7 @@ Resources:
     Type: Custom::AMILookup
     Properties:
       ServiceToken: !GetAtt PcsAMILookupFn.Arn
-      OperatingSystem: 'amzn2'
       Architecture: !FindInMap [ Architecture, AmiArchParameter, x86 ]
-      SlurmVersion: !Ref SlurmVersion
 
 Outputs:
   ClusterId:

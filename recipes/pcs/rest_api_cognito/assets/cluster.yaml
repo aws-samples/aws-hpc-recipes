@@ -192,8 +192,8 @@ Resources:
   # The Slurm version is fixed rather than exposed as a parameter. PCS has no
   # "latest" keyword -- Scheduler.Version takes an explicit version string -- but
   # this recipe only needs one, so it pins the newest version PCS offers. To use a
-  # different one, edit the literal below. Any version from 25.05 up works; the
-  # REST API needs at least that.
+  # different one, edit the literal below. Any version that PCS supports works,
+  # because the REST API needs Slurm 25.05 or later.
   PCSCluster:
     Type: AWS::PCS::Cluster
     Properties:
