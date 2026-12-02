@@ -63,6 +63,19 @@ The node groups show the two ways to configure how AWS PCS launches instances:
 * The `login` and `c8a-xlarge` node groups set the AMI, security groups, and (for `login`) the SSH key pair directly on the compute node group, as [instance settings](https://docs.aws.amazon.com/pcs/latest/userguide/working-with_cng_instance-settings.html). They don't use EC2 launch templates.
 * The `hpc8a-96xlarge` node group uses a custom EC2 launch template. EFA network interfaces and placement groups are only available in a launch template. Its security groups are set on each network interface in the template.
 
+The `large` queue uses [network topology-aware scheduling](https://docs.aws.amazon.com/pcs/latest/userguide/network-topology.html). When a compute node launches, AWS PCS reads where the instance sits in the Amazon EC2 network and passes it to Slurm. Slurm then places the nodes of each multi-node job under the lowest-level network switch that can hold them, so MPI traffic crosses fewer network hops. `hpc8a.96xlarge` supports Amazon EC2 instance topology, so each node gets its full switch path. The stack turns this on with the `Topology` custom Slurm setting (`network-tree`) on the queue, and only when **SlurmVersion** is 26.05, because the setting needs Slurm 26.05 or later.
+
+To see the switch tree and where a node sits in it, run these commands on the login node after the queue's nodes have started:
+
+```shell
+scontrol show topology network-tree
+scontrol show node <node-name>
+```
+
+To keep a job within a set number of leaf switches, add `--switches` to `sbatch`, `salloc`, or `srun`. For example, `sbatch --switches=1@30:00 job.sh` asks Slurm to wait up to 30 minutes for nodes under one switch. Slurm places jobs on a best-effort basis, so a job can still span more switches than it needs.
+
+The `small` queue doesn't use it, because `c8a.xlarge` doesn't support Amazon EC2 instance topology.
+
 Find the queues by running `sinfo` and inspect the nodes with `scontrol show nodes`. 
 
 The `/home` and `/fsx` directories are network file systems. The `home` directory is provided by [Amazon Elastic Filesystem](https://aws.amazon.com/efs/), while the `fsx` directory is powered by [Amazon FSx for Lustre](https://aws.amazon.com/fsx/lustre/). You can install software on the `/home` or `/fsx` directory. We recommend you run jobs out of the `/fsx` directory. Any user can write to it.
