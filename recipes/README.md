@@ -34,9 +34,9 @@ You can use an HPC Recipe for AWS in several ways:
 * **About**: Give AWS PCS nodes resolvable DNS names using a per-cluster Route53 private hosted zone with on-boot self-registration.
 * **Usage**: [README.md](pcs/cluster_dns/README.md)
 
-#### dlami_for_pcs_imagebuilder ![tag](https://img.shields.io/badge/-al2023-%23AAB7B8) ![tag](https://img.shields.io/badge/-beta-%23800080) ![tag](https://img.shields.io/badge/-dlami-%23AAB7B8) ![tag](https://img.shields.io/badge/-ec2-%23FF9900) ![tag](https://img.shields.io/badge/-gpu-%23AAB7B8) ![tag](https://img.shields.io/badge/-imagebuilder-%23AAB7B8) ![tag](https://img.shields.io/badge/-pcs-%23FF9900) ![tag](https://img.shields.io/badge/-ubuntu-%2317202A) 
+#### dlami_for_pcs_imagebuilder ![tag](https://img.shields.io/badge/-beta-%23800080) ![tag](https://img.shields.io/badge/-containers-%23AAB7B8) ![tag](https://img.shields.io/badge/-dlami-%23AAB7B8) ![tag](https://img.shields.io/badge/-ec2-%23FF9900) ![tag](https://img.shields.io/badge/-gpu-%23AAB7B8) ![tag](https://img.shields.io/badge/-imagebuilder-%23AAB7B8) ![tag](https://img.shields.io/badge/-pcs-%23FF9900) ![tag](https://img.shields.io/badge/-ubuntu-%2317202A) 
 
-* **About**: EC2 ImageBuilder template to produce PCS-ready AMIs from DLAMI Base GPU images
+* **About**: EC2 Image Builder pipelines that keep a derived AMI current, adding Pyxis and Enroot to the AWS PCS-ready DLAMI
 * **Usage**: [README.md](pcs/dlami_for_pcs_imagebuilder/README.md)
 
 #### enable_efa ![tag](https://img.shields.io/badge/-core-%23146EB4) ![tag](https://img.shields.io/badge/-ec2-%23FF9900) ![tag](https://img.shields.io/badge/-efa-%23AAB7B8) ![tag](https://img.shields.io/badge/-hpc-%23AAB7B8) ![tag](https://img.shields.io/badge/-pcs-%23FF9900) 
