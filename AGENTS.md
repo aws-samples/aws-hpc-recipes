@@ -39,10 +39,19 @@ rest is ordinary editing.
   deliberately does *not* share with the AWS-maintained lifecycle scripts. `make validate`
   does not check most of it, so skipping it produces a script that passes CI and still
   fails review.
-- **Validate before you call it done.** Run `make validate`. It runs four checks:
-  recipe structure, `metadata.yml` schema, partition safety, and `cfn-lint`. ShellCheck
-  runs too, with a two-tier policy: scripts under `recipes/pcs-scripts/` must pass cleanly
-  (blocking); scripts elsewhere get advisory warnings. See `docs/TESTING.md`.
+- **Edit shared code at its source.** The `PcsAMILookupFn` Lambda in the PCS templates comes
+  from `scripts/snippets/`. Edit it there and run `python -m scripts.sync_snippets`.
+  Slurm versions come from `config/slurm-versions.yml`. See `docs/CLOUDFORMATION.md`.
+- **Question old exclusions.** Before you keep or reword a condition that turns a feature off
+  for a partition, Region, or Slurm version, check that it still holds. A
+  `{{resolve:ssm:...}}` reference is fixed at stack creation, so it can't track a "latest"
+  parameter. See `docs/CLOUDFORMATION.md`.
+- **Check ownership before you edit a recipe.** Run `python -m scripts.recipe_owners <namespace>/<recipe>`.
+  Don't change recipes that other people maintain; contact the author instead.
+- **Validate before you call it done.** Run `make validate`. It checks recipe structure,
+  `metadata.yml` schema, partition safety, embedded snippets, Slurm versions, and `cfn-lint`.
+  ShellCheck runs too, with a two-tier policy: scripts under `recipes/pcs-scripts/` must pass
+  cleanly (blocking); scripts elsewhere get advisory warnings. See `docs/TESTING.md`.
 
 ## Repository map
 
@@ -65,6 +74,9 @@ rest is ordinary editing.
 | Development workflow | `docs/develop.md` |
 | Linting details | `docs/linting.md` |
 | Getting started | `docs/start.md` |
+| Release flow, staging, ownership, review bar, recurring work | `docs/MAINTAINING.md` |
+| AWS PCS behavior the recipes depend on | `docs/PCS-NOTES.md` |
+| Live-test loops for stacks and node lifecycle action scripts | `docs/agents/skills/` |
 
 ## Essential commands
 
@@ -86,13 +98,18 @@ make validate
 make build
 make test
 
-# Deploy to S3 (personal testing)
-HPCDK_TAG=mybranch HPCDK_S3_BUCKET=mybucket HPCDK_PROFILE=myprofile make deploy
 ```
+
+To stage a branch for testing, push it. CI copies its assets to
+`s3://aws-hpc-recipes-dev/<branch>/`. Don't run `make deploy`: it uploads untracked and
+ignored files under `assets/` with a public-read ACL, and with no variables set it syncs to
+the public `main` prefix with `--delete`. See `docs/MAINTAINING.md`.
 
 ## Contributing
 
-Pull request titles use the format `[namespace/recipe] Description`. See `CONTRIBUTING.md`
+Merge requests target `develop`, not `main` (GitLab defaults new merge requests to `main`;
+change it). `develop` is merged to `main` to release. Pull request titles use the format
+`[namespace/recipe] Description`. See `CONTRIBUTING.md`
 for the review bar: recipes are checked for general security issues but are not tested or
 maintained by the maintainers.
 

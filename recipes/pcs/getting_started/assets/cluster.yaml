@@ -598,8 +598,9 @@ Resources:
                   {'Name': 'owner-alias', 'Values': ['amazon']},
                   {'Name': 'state', 'Values': ['available']}
               ]
-              # The prefix also matches older single-version AMIs
-              # (aws-pcs-sample_ami-al2023-<arch>-slurm-<version>-...), so discard them.
+              # The prefix also matches two other name schemes: the earlier single-version
+              # AMIs (...-<arch>-slurm-<version>-...) and the -slurm-internal- builds.
+              # Both put '-slurm-' in the name, so discard them.
               images = [i for i in ec2_client.describe_images(Filters=filters)['Images']
                         if '-slurm-' not in i['Name']]
               if not images:
@@ -636,7 +637,7 @@ Resources:
 
           def handler(event, context):
               logger.info(f'Received event: {json.dumps(event)}')
-              
+
               try:
                   properties = event['ResourceProperties']
                   architecture = properties.get('Architecture')
@@ -659,7 +660,7 @@ Resources:
                       'AmiId': ami_id,
                       'AmiPrefix': ami_name_prefix
                   }
-                  
+
                   send_response(event, context, 'SUCCESS', response_data, ami_id)
 
               except Exception as e:

@@ -63,6 +63,12 @@ validate:
 	@echo "=== Checking partition safety ==="
 	python -m scripts.validate_partitions
 	@echo ""
+	@echo "=== Checking embedded snippets ==="
+	python -m scripts.sync_snippets --check
+	@echo ""
+	@echo "=== Checking Slurm versions ==="
+	python -m scripts.validate_slurm_versions
+	@echo ""
 	@echo "=== Running ShellCheck (strict: pcs-scripts, advisory: others) ==="
 	SHELLCHECK_OPTIONAL=1 python -m scripts.validate_shellcheck
 	@echo ""
