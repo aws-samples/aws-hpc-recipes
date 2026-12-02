@@ -97,14 +97,6 @@ Parameters:
   # /Substack Parameters
 
 Conditions: 
-  DistroImageStartsWithSsm: !Equals
-    - !Select
-      - 0
-      - !Split
-        - ":"
-        - !FindInMap [ DistroConfigs, !Ref Distro, !Ref Architecture]
-    - "ssm"
-
   NotGovCloud: !Not
     - !Or
       - !Equals [!Ref "AWS::Region", "us-gov-east-1"]
@@ -170,16 +162,14 @@ Resources:
       # Appending StackName enables multiple Recipes with the same base name, 
       # which is important for debugging.
       Name: !Sub 'pcs-ami-${Distro}-${Architecture}-${AWS::StackName}'
-      ParentImage: !If 
-        - IsAmiSpecified 
+      # Pass ssm:<parameter> values to Image Builder unchanged. Image Builder reads the
+      # parameter at the start of each build, so scheduled builds use the newest base AMI.
+      # A CloudFormation {{resolve:ssm:...}} reference would fix the AMI ID when the stack
+      # is created.
+      ParentImage: !If
+        - IsAmiSpecified
         - !Ref AmiId
-        - !If 
-          - DistroImageStartsWithSsm
-          - !Sub
-            - '{{resolve:${AMILookup}}}'
-            - AMILookup: !FindInMap [DistroConfigs, !Ref Distro, !Ref Architecture]
-          - !FindInMap [DistroConfigs, !Ref Distro, !Ref Architecture]
-          - AMILookup: !FindInMap [DistroConfigs, !Ref Distro, !Ref Architecture]
+        - !FindInMap [DistroConfigs, !Ref Distro, !Ref Architecture]
       Version: !Ref SemanticVersion
       AdditionalInstanceConfiguration:
         SystemsManagerAgent:

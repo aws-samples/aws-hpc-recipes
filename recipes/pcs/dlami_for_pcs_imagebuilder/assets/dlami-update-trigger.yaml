@@ -1,8 +1,8 @@
 AWSTemplateFormatVersion: '2010-09-09'
 Description: >-
-  Subscribes to the AWS DLAMI update SNS topic and automatically triggers
-  ImageBuilder pipeline executions when new DLAMIs are released.
-  This stack must be deployed in us-west-2 (where the DLAMI SNS topic is located).
+  Subscribes to the AWS PCS-ready DLAMI release SNS topic and starts the
+  ImageBuilder pipelines when the PCS service team publishes a new PCS-ready DLAMI.
+  This stack must be deployed in us-west-2 (where the release SNS topic is located).
 
 ### Stack metadata
 Metadata:
@@ -12,17 +12,11 @@ Metadata:
           default: Target Pipeline Configuration
         Parameters:
           - TargetRegion
-          - PipelineAl2023X8664Arn
-          - PipelineAl2023Arm64Arn
           - PipelineUbuntu2404X8664Arn
           - PipelineUbuntu2404Arm64Arn
     ParameterLabels:
       TargetRegion:
         default: Target Region
-      PipelineAl2023X8664Arn:
-        default: AL2023 x86_64 Pipeline ARN
-      PipelineAl2023Arm64Arn:
-        default: AL2023 arm64 Pipeline ARN
       PipelineUbuntu2404X8664Arn:
         default: Ubuntu 24.04 x86_64 Pipeline ARN
       PipelineUbuntu2404Arm64Arn:
@@ -34,18 +28,6 @@ Parameters:
     Description: AWS region where the ImageBuilder pipelines are deployed
     AllowedPattern: '^[a-z]{2}-[a-z]+-\d{1}$'
     ConstraintDescription: Must be a valid AWS region (e.g., us-east-1, eu-west-2)
-
-  PipelineAl2023X8664Arn:
-    Type: String
-    Description: ARN of the Amazon Linux 2023 x86_64 ImageBuilder pipeline
-    AllowedPattern: '^arn:aws[^:]*:imagebuilder:[a-z]{2}-[a-z]+-\d{1}:\d{12}:image-pipeline/.+$'
-    ConstraintDescription: Must be a valid ImageBuilder pipeline ARN
-
-  PipelineAl2023Arm64Arn:
-    Type: String
-    Description: ARN of the Amazon Linux 2023 arm64 ImageBuilder pipeline
-    AllowedPattern: '^arn:aws[^:]*:imagebuilder:[a-z]{2}-[a-z]+-\d{1}:\d{12}:image-pipeline/.+$'
-    ConstraintDescription: Must be a valid ImageBuilder pipeline ARN
 
   PipelineUbuntu2404X8664Arn:
     Type: String
@@ -61,7 +43,7 @@ Parameters:
 
 Resources:
   #############################################################################
-  # SQS Queue for receiving DLAMI update notifications
+  # SQS Queue for receiving PCS-ready DLAMI release notifications
   #############################################################################
 
   DlamiUpdateQueue:
@@ -73,7 +55,7 @@ Resources:
       # 5 minutes visibility timeout (6x Lambda timeout as recommended)
       VisibilityTimeout: 300
 
-  # Policy allowing the DLAMI SNS topic to send messages to our queue
+  # Policy allowing the PCS-ready DLAMI release topic to send messages to our queue
   DlamiUpdateQueuePolicy:
     Type: AWS::SQS::QueuePolicy
     Properties:
@@ -90,10 +72,10 @@ Resources:
             Resource: !GetAtt DlamiUpdateQueue.Arn
             Condition:
               ArnEquals:
-                aws:SourceArn: arn:aws:sns:us-west-2:767397762724:dlami-updates # partition-exception: AWS-owned SNS topic, only exists in us-west-2 standard partition
+                aws:SourceArn: arn:aws:sns:us-west-2:265886551188:pcs-ready-dlami-release-notifications # partition-exception: AWS-owned SNS topic, only exists in us-west-2 standard partition
 
   #############################################################################
-  # SNS Subscription to DLAMI updates topic
+  # SNS Subscription to the PCS-ready DLAMI release topic
   #############################################################################
 
   DlamiSnsSubscription:
@@ -101,8 +83,8 @@ Resources:
     # Wait for queue policy to be applied before subscribing
     DependsOn: DlamiUpdateQueuePolicy
     Properties:
-      # AWS-owned DLAMI updates SNS topic (us-west-2 only)
-      TopicArn: arn:aws:sns:us-west-2:767397762724:dlami-updates # partition-exception: AWS-owned SNS topic, only exists in us-west-2 standard partition
+      # AWS PCS-ready DLAMI release topic, owned by the PCS service team (us-west-2 only)
+      TopicArn: arn:aws:sns:us-west-2:265886551188:pcs-ready-dlami-release-notifications # partition-exception: AWS-owned SNS topic, only exists in us-west-2 standard partition
       Protocol: sqs
       Endpoint: !GetAtt DlamiUpdateQueue.Arn
       # Deliver raw message body without SNS envelope for simpler parsing
@@ -115,7 +97,7 @@ Resources:
   TriggerLambdaRole:
     Type: AWS::IAM::Role
     Properties:
-      Description: IAM role for DLAMI update trigger Lambda function
+      Description: IAM role for the PCS-ready DLAMI release trigger Lambda function
       AssumeRolePolicyDocument:
         Version: '2012-10-17'
         Statement:
@@ -142,8 +124,6 @@ Resources:
                 Action:
                   - imagebuilder:StartImagePipelineExecution
                 Resource:
-                  - !Ref PipelineAl2023X8664Arn
-                  - !Ref PipelineAl2023Arm64Arn
                   - !Ref PipelineUbuntu2404X8664Arn
                   - !Ref PipelineUbuntu2404Arm64Arn
 
@@ -151,7 +131,7 @@ Resources:
     Type: AWS::Lambda::Function
     Properties:
       FunctionName: !Sub '${AWS::StackName}-trigger'
-      Description: Triggers ImageBuilder pipelines when DLAMI updates are published
+      Description: Starts ImageBuilder pipelines when a new PCS-ready DLAMI is published
       Runtime: python3.12
       Handler: index.handler
       Role: !GetAtt TriggerLambdaRole.Arn
@@ -159,8 +139,6 @@ Resources:
       Environment:
         Variables:
           TARGET_REGION: !Ref TargetRegion
-          PIPELINE_AL2023_X8664: !Ref PipelineAl2023X8664Arn
-          PIPELINE_AL2023_ARM64: !Ref PipelineAl2023Arm64Arn
           PIPELINE_UBUNTU2404_X8664: !Ref PipelineUbuntu2404X8664Arn
           PIPELINE_UBUNTU2404_ARM64: !Ref PipelineUbuntu2404Arm64Arn
       Code:
@@ -171,15 +149,13 @@ Resources:
 
           def handler(event, context):
               """
-              Triggered by SQS messages from DLAMI SNS topic.
-              Starts all 4 ImageBuilder pipelines to rebuild AMIs with latest DLAMI.
+              Triggered by SQS messages from the PCS-ready DLAMI release SNS topic.
+              Starts both ImageBuilder pipelines to rebuild the AMIs on the new release.
               """
               target_region = os.environ['TARGET_REGION']
               imagebuilder = boto3.client('imagebuilder', region_name=target_region)
               
               pipelines = [
-                  os.environ['PIPELINE_AL2023_X8664'],
-                  os.environ['PIPELINE_AL2023_ARM64'],
                   os.environ['PIPELINE_UBUNTU2404_X8664'],
                   os.environ['PIPELINE_UBUNTU2404_ARM64'],
               ]
@@ -239,7 +215,7 @@ Resources:
 
 Outputs:
   QueueArn:
-    Description: ARN of the SQS queue receiving DLAMI update notifications
+    Description: ARN of the SQS queue receiving PCS-ready DLAMI release notifications
     Value: !GetAtt DlamiUpdateQueue.Arn
 
   QueueUrl:
@@ -251,7 +227,7 @@ Outputs:
     Value: !GetAtt TriggerLambda.Arn
 
   SubscriptionArn:
-    Description: ARN of the SNS subscription to DLAMI updates
+    Description: ARN of the SNS subscription to PCS-ready DLAMI releases
     Value: !Ref DlamiSnsSubscription
 
   TargetRegion:

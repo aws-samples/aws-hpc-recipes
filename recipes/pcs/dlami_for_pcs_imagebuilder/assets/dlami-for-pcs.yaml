@@ -1,5 +1,5 @@
 AWSTemplateFormatVersion: '2010-09-09'
-Description: Build PCS-ready AMIs from DLAMI Base GPU images using EC2 Image Builder pipelines
+Description: Keep a derived AMI current - add Pyxis and Enroot to the AWS PCS-ready DLAMI with EC2 Image Builder pipelines
 
 ### Stack metadata
 Metadata:
@@ -94,18 +94,13 @@ Conditions:
   EnableLifecycle: !Equals [!Ref EnableLifecyclePolicy, 'true']
 
 Mappings:
-  # DLAMI Base GPU AMI SSM parameter paths
-  # These resolve to the latest DLAMI Base GPU AMIs for each OS/architecture combination
-  # Ref: https://docs.aws.amazon.com/dlami/latest/devguide/find-dlami-id.html
-  DLAMIConfigs:
-    al2023:
-      x8664: /aws/service/deeplearning/ami/x86_64/base-oss-nvidia-driver-gpu-amazon-linux-2023/latest/ami-id
-      arm64: /aws/service/deeplearning/ami/arm64/base-oss-nvidia-driver-gpu-amazon-linux-2023/latest/ami-id
-      deviceName: /dev/xvda
-      size: '100'
+  # AWS PCS-ready DLAMI SSM parameters. The PCS service team publishes these images with the
+  # PCS agent, every supported Slurm version, and EFS utilities already installed.
+  # Ref: https://docs.aws.amazon.com/pcs/latest/userguide/working-with_ami_pcs-ready-dlami.html
+  ParentImages:
     ubuntu2404:
-      x8664: /aws/service/deeplearning/ami/x86_64/base-oss-nvidia-driver-gpu-ubuntu-24.04/latest/ami-id
-      arm64: /aws/service/deeplearning/ami/arm64/base-oss-nvidia-driver-gpu-ubuntu-24.04/latest/ami-id
+      x8664: /aws/service/pcs/ami/dlami-base-ubuntu2404/x86_64/latest/ami-id
+      arm64: /aws/service/pcs/ami/dlami-base-ubuntu2404/arm64/latest/ami-id
       deviceName: /dev/sda1
       size: '100'
 
@@ -167,339 +162,216 @@ Resources:
   # ImageBuilder Components
   #############################################################################
 
-  # Component: PCS Agent Installer
-  # Downloads and installs the latest AWS PCS agent from the official repository
-  # Supports both AL2023 and Ubuntu 24.04
-  PcsAgentInstallerComponent:
+  # Component: Enroot
+  # Installs a pinned release of NVIDIA Enroot, the unprivileged container runtime that Pyxis
+  # uses. To move to a newer release, change ENROOT_VERSION and the four SHA-256 values. Get
+  # the values by downloading the .deb files from https://github.com/NVIDIA/enroot/releases.
+  EnrootInstallerComponent:
     Type: AWS::ImageBuilder::Component
     Properties:
-      Name: !Sub 'PcsAgentInstaller-${AWS::StackName}'
-      Description: Download and install the AWS PCS agent
+      Name: !Sub 'EnrootInstaller-${AWS::StackName}'
+      Description: Install and configure NVIDIA Enroot
       Version: !Ref SemanticVersion
       Platform: Linux
       SupportedOsVersions:
-        - 'Amazon Linux 2023'
-        - 'Ubuntu 24'
-      Data:
-        Fn::Sub:
-          - |
-            name: 'AWS PCS Agent Installer'
-            description: 'Downloads and installs the latest AWS PCS agent'
-            schemaVersion: 1.0
-            phases:
-              - name: build
-                steps:
-                  - name: InstallPcsAgent
-                    action: ExecuteBash
-                    inputs:
-                      commands:
-                        - set -e
-                        - echo "Installing AWS PCS Agent..."
-                        - |
-                          # Create a temporary directory
-                          TEMP_DIR=$(mktemp -d)
-                          cd "${!TEMP_DIR}"
-                          
-                          # Import AWS PCS public key
-                          curl -fsSL "https://aws-pcs-repo-public-keys-${Region}.s3.${Region}.amazonaws.com/aws-pcs-public-key.pub" -o aws-pcs-public-key.pub
-                          gpg --import aws-pcs-public-key.pub
-                          
-                          # Download and install PCS agent
-                          curl -fsSL "https://aws-pcs-repo-${Region}.s3.${Region}.amazonaws.com/aws-pcs-agent/aws-pcs-agent-v1-latest.tar.gz" -o aws-pcs-agent.tar.gz
-                          tar zxf aws-pcs-agent.tar.gz
-                          cd aws-pcs-agent
-                          ./installer.sh -y
-                          
-                          # Cleanup
-                          cd /
-                          rm -rf "${!TEMP_DIR}"
-                        - echo "AWS PCS Agent installation complete"
-          - Region: !Ref 'AWS::Region'
-
-  # Component: Slurm 24.11 Installer
-  # Downloads and installs Slurm 24.11 from the AWS PCS repository
-  Slurm2411InstallerComponent:
-    Type: AWS::ImageBuilder::Component
-    Properties:
-      Name: !Sub 'Slurm2411Installer-${AWS::StackName}'
-      Description: Download and install Slurm 24.11 for AWS PCS
-      Version: !Ref SemanticVersion
-      Platform: Linux
-      SupportedOsVersions:
-        - 'Amazon Linux 2023'
-        - 'Ubuntu 24'
-      Data:
-        Fn::Sub:
-          - |
-            name: 'AWS PCS Slurm 24.11 Installer'
-            description: 'Downloads and installs Slurm 24.11 from AWS PCS repository'
-            schemaVersion: 1.0
-            phases:
-              - name: build
-                steps:
-                  - name: InstallSlurm2411
-                    action: ExecuteBash
-                    inputs:
-                      commands:
-                        - set -e
-                        - echo "Installing Slurm 24.11..."
-                        - |
-                          SLURM_VERSION="24.11"
-                          
-                          # Create a temporary directory
-                          TEMP_DIR=$(mktemp -d)
-                          cd "${!TEMP_DIR}"
-                          
-                          # Import AWS PCS public key
-                          curl -fsSL "https://aws-pcs-repo-public-keys-${Region}.s3.${Region}.amazonaws.com/aws-pcs-public-key.pub" -o aws-pcs-public-key.pub
-                          gpg --import aws-pcs-public-key.pub
-                          
-                          # Download and install Slurm
-                          curl -fsSL "https://aws-pcs-repo-${Region}.s3.${Region}.amazonaws.com/aws-pcs-slurm/aws-pcs-slurm-${!SLURM_VERSION}-installer-latest.tar.gz" -o "aws-pcs-slurm-${!SLURM_VERSION}-installer.tar.gz"
-                          tar zxf "aws-pcs-slurm-${!SLURM_VERSION}-installer.tar.gz"
-                          cd "aws-pcs-slurm-${!SLURM_VERSION}-installer"
-                          ./installer.sh -y
-                          
-                          # Configure library paths
-                          SLURM_INSTALL_PATH="/opt/aws/pcs/scheduler/slurm-${!SLURM_VERSION}"
-                          echo "${!SLURM_INSTALL_PATH}/lib" | tee /etc/ld.so.conf.d/slurm-${!SLURM_VERSION}.conf > /dev/null
-                          chmod 0644 /etc/ld.so.conf.d/slurm-${!SLURM_VERSION}.conf
-                          ldconfig
-                          
-                          # Cleanup
-                          cd /
-                          rm -rf "${!TEMP_DIR}"
-                        - echo "Slurm 24.11 installation complete"
-          - Region: !Ref 'AWS::Region'
-
-  # Component: Slurm 25.05 Installer
-  # Downloads and installs Slurm 25.05 from the AWS PCS repository
-  Slurm2505InstallerComponent:
-    Type: AWS::ImageBuilder::Component
-    Properties:
-      Name: !Sub 'Slurm2505Installer-${AWS::StackName}'
-      Description: Download and install Slurm 25.05 for AWS PCS
-      Version: !Ref SemanticVersion
-      Platform: Linux
-      SupportedOsVersions:
-        - 'Amazon Linux 2023'
-        - 'Ubuntu 24'
-      Data:
-        Fn::Sub:
-          - |
-            name: 'AWS PCS Slurm 25.05 Installer'
-            description: 'Downloads and installs Slurm 25.05 from AWS PCS repository'
-            schemaVersion: 1.0
-            phases:
-              - name: build
-                steps:
-                  - name: InstallSlurm2505
-                    action: ExecuteBash
-                    inputs:
-                      commands:
-                        - set -e
-                        - echo "Installing Slurm 25.05..."
-                        - |
-                          SLURM_VERSION="25.05"
-                          
-                          # Create a temporary directory
-                          TEMP_DIR=$(mktemp -d)
-                          cd "${!TEMP_DIR}"
-                          
-                          # Import AWS PCS public key
-                          curl -fsSL "https://aws-pcs-repo-public-keys-${Region}.s3.${Region}.amazonaws.com/aws-pcs-public-key.pub" -o aws-pcs-public-key.pub
-                          gpg --import aws-pcs-public-key.pub
-                          
-                          # Download and install Slurm
-                          curl -fsSL "https://aws-pcs-repo-${Region}.s3.${Region}.amazonaws.com/aws-pcs-slurm/aws-pcs-slurm-${!SLURM_VERSION}-installer-latest.tar.gz" -o "aws-pcs-slurm-${!SLURM_VERSION}-installer.tar.gz"
-                          tar zxf "aws-pcs-slurm-${!SLURM_VERSION}-installer.tar.gz"
-                          cd "aws-pcs-slurm-${!SLURM_VERSION}-installer"
-                          ./installer.sh -y
-                          
-                          # Configure library paths
-                          SLURM_INSTALL_PATH="/opt/aws/pcs/scheduler/slurm-${!SLURM_VERSION}"
-                          echo "${!SLURM_INSTALL_PATH}/lib" | tee /etc/ld.so.conf.d/slurm-${!SLURM_VERSION}.conf > /dev/null
-                          chmod 0644 /etc/ld.so.conf.d/slurm-${!SLURM_VERSION}.conf
-                          ldconfig
-                          
-                          # Cleanup
-                          cd /
-                          rm -rf "${!TEMP_DIR}"
-                        - echo "Slurm 25.05 installation complete"
-          - Region: !Ref 'AWS::Region'
-
-  # Component: Slurm 25.11 Installer
-  # Downloads and installs Slurm 25.11 from the AWS PCS repository
-  Slurm2511InstallerComponent:
-    Type: AWS::ImageBuilder::Component
-    Properties:
-      Name: !Sub 'Slurm2511Installer-${AWS::StackName}'
-      Description: Download and install Slurm 25.11 for AWS PCS
-      Version: !Ref SemanticVersion
-      Platform: Linux
-      SupportedOsVersions:
-        - 'Amazon Linux 2023'
-        - 'Ubuntu 24'
-      Data:
-        Fn::Sub:
-          - |
-            name: 'AWS PCS Slurm 25.11 Installer'
-            description: 'Downloads and installs Slurm 25.11 from AWS PCS repository'
-            schemaVersion: 1.0
-            phases:
-              - name: build
-                steps:
-                  - name: InstallSlurm2511
-                    action: ExecuteBash
-                    inputs:
-                      commands:
-                        - set -e
-                        - echo "Installing Slurm 25.11..."
-                        - |
-                          SLURM_VERSION="25.11"
-                          
-                          # Create a temporary directory
-                          TEMP_DIR=$(mktemp -d)
-                          cd "${!TEMP_DIR}"
-                          
-                          # Import AWS PCS public key
-                          curl -fsSL "https://aws-pcs-repo-public-keys-${Region}.s3.${Region}.amazonaws.com/aws-pcs-public-key.pub" -o aws-pcs-public-key.pub
-                          gpg --import aws-pcs-public-key.pub
-                          
-                          # Download and install Slurm
-                          curl -fsSL "https://aws-pcs-repo-${Region}.s3.${Region}.amazonaws.com/aws-pcs-slurm/aws-pcs-slurm-${!SLURM_VERSION}-installer-latest.tar.gz" -o "aws-pcs-slurm-${!SLURM_VERSION}-installer.tar.gz"
-                          tar zxf "aws-pcs-slurm-${!SLURM_VERSION}-installer.tar.gz"
-                          cd "aws-pcs-slurm-${!SLURM_VERSION}-installer"
-                          ./installer.sh -y
-                          
-                          # Configure library paths
-                          SLURM_INSTALL_PATH="/opt/aws/pcs/scheduler/slurm-${!SLURM_VERSION}"
-                          echo "${!SLURM_INSTALL_PATH}/lib" | tee /etc/ld.so.conf.d/slurm-${!SLURM_VERSION}.conf > /dev/null
-                          chmod 0644 /etc/ld.so.conf.d/slurm-${!SLURM_VERSION}.conf
-                          ldconfig
-                          
-                          # Cleanup
-                          cd /
-                          rm -rf "${!TEMP_DIR}"
-                        - echo "Slurm 25.11 installation complete"
-          - Region: !Ref 'AWS::Region'
-
-  # Component: Slurm PATH Configuration
-  # Configures PATH and MANPATH for all installed Slurm versions
-  # 24.11 is first in PATH for maximum compatibility (older clients work with newer servers)
-  SlurmPathConfigComponent:
-    Type: AWS::ImageBuilder::Component
-    Properties:
-      Name: !Sub 'SlurmPathConfig-${AWS::StackName}'
-      Description: Configure PATH and library paths for Slurm versions
-      Version: !Ref SemanticVersion
-      Platform: Linux
-      SupportedOsVersions:
-        - 'Amazon Linux 2023'
         - 'Ubuntu 24'
       Data: |
-        name: 'Slurm PATH Configuration'
-        description: 'Configures PATH and MANPATH for Slurm 24.11, 25.05, and 25.11'
+        name: 'Enroot Installer'
+        description: 'Installs a pinned NVIDIA Enroot release and writes a cluster configuration'
         schemaVersion: 1.0
         phases:
           - name: build
             steps:
-              - name: ConfigureSlurmPaths
+              - name: InstallEnroot
                 action: ExecuteBash
                 inputs:
                   commands:
-                    - set -e
-                    - echo "Configuring Slurm PATH..."
                     - |
-                      # Create /etc/profile.d/slurm.sh
-                      # Older version (24.11) first for maximum compatibility
-                      # Slurm has forward compatibility: clients can talk to newer slurmctld servers
-                      cat > /etc/profile.d/slurm.sh << 'EOF'
-                      # Slurm PATH configuration for AWS PCS
-                      # 24.11 is first for maximum compatibility (older clients work with newer servers)
-                      PATH=/opt/aws/pcs/scheduler/slurm-24.11/bin:/opt/aws/pcs/scheduler/slurm-25.05/bin:/opt/aws/pcs/scheduler/slurm-25.11/bin:$PATH
-                      MANPATH=/opt/aws/pcs/scheduler/slurm-24.11/share/man:/opt/aws/pcs/scheduler/slurm-25.05/share/man:/opt/aws/pcs/scheduler/slurm-25.11/share/man:$MANPATH
-                      export PATH MANPATH
+                      set -euo pipefail
+                      ENROOT_VERSION=4.2.1
+                      ARCH=$(dpkg --print-architecture)
+                      case "$ARCH" in
+                        amd64)
+                          SHA_ENROOT=5955c51e88df0c5ed538d87abb5264609d4bad55fa8570745ed5d4ec66c8ab91
+                          SHA_CAPS=ca22652dcbdd3ebb6e2c68df781ef4301647c79dd7a41ed62899c2fd0f692750
+                          ;;
+                        arm64)
+                          SHA_ENROOT=267018b335815a6b32a562915de1f3fad579f7c9d6748e98c62e7369b40be421
+                          SHA_CAPS=12b811d0c95e879e42e4ac762fa85869a5f3cc9dbb06ab483c01e12e911284a1
+                          ;;
+                        *)
+                          echo "Unsupported architecture: $ARCH"
+                          exit 1
+                          ;;
+                      esac
+                      WORK_DIR=$(mktemp -d)
+                      cd "$WORK_DIR"
+                      BASE_URL="https://github.com/NVIDIA/enroot/releases/download/v${ENROOT_VERSION}"
+                      curl -fsSL -o enroot.deb "${BASE_URL}/enroot_${ENROOT_VERSION}-1_${ARCH}.deb"
+                      curl -fsSL -o enroot-caps.deb "${BASE_URL}/enroot+caps_${ENROOT_VERSION}-1_${ARCH}.deb"
+                      echo "${SHA_ENROOT}  enroot.deb" | sha256sum -c -
+                      echo "${SHA_CAPS}  enroot-caps.deb" | sha256sum -c -
+                      export DEBIAN_FRONTEND=noninteractive
+                      apt-get update
+                      apt-get install -y ./enroot.deb ./enroot-caps.deb
+                      cd /
+                      rm -rf "$WORK_DIR"
+              - name: ConfigureEnroot
+                action: ExecuteBash
+                inputs:
+                  commands:
+                    - |
+                      set -euo pipefail
+                      # Based on the example in the Pyxis setup guide:
+                      # https://github.com/NVIDIA/pyxis/wiki/Setup
+                      # Runtime files go on tmpfs (/run). Container root file systems go in /tmp.
+                      # The layer cache goes on the root volume so that it persists across jobs.
+                      # Home directories are mounted by default (the guide's example uses n).
+                      # Users can turn this off for a job with srun --no-container-mount-home.
+                      cat > /etc/enroot/enroot.conf <<'EOF'
+                      ENROOT_RUNTIME_PATH /run/enroot/user-$(id -u)
+                      ENROOT_CACHE_PATH /var/lib/enroot/cache/group-$(id -g)
+                      ENROOT_DATA_PATH /tmp/enroot-data/user-$(id -u)
+                      ENROOT_SQUASH_OPTIONS -comp zstd -Xcompression-level 3 -b 1M -exit-on-error
+                      ENROOT_MOUNT_HOME y
+                      ENROOT_RESTRICT_DEV y
+                      ENROOT_ROOTFS_WRITABLE y
                       EOF
-                      chmod 0644 /etc/profile.d/slurm.sh
-                    - echo "Slurm PATH configuration complete"
+                      # Create the parent directories at every boot. Each user's Enroot creates
+                      # its own subdirectory, so the parents are world-writable with the sticky bit.
+                      cat > /etc/tmpfiles.d/enroot.conf <<'EOF'
+                      d /run/enroot 1777 root root -
+                      d /var/lib/enroot/cache 1777 root root -
+                      d /tmp/enroot-data 1777 root root -
+                      EOF
+                      systemd-tmpfiles --create /etc/tmpfiles.d/enroot.conf
+                      # Turn on the Enroot hook that passes Slurm PMIx settings into containers,
+                      # so that multi-node MPI jobs work with srun --mpi=pmix.
+                      if [ -f /usr/share/enroot/hooks.d/50-slurm-pmi.sh ]; then
+                        cp /usr/share/enroot/hooks.d/50-slurm-pmi.sh /etc/enroot/hooks.d/
+                      fi
+          - name: validate
+            steps:
+              - name: CheckEnroot
+                action: ExecuteBash
+                inputs:
+                  commands:
+                    - enroot version
 
-
-  # Component: EFS Utils Installer
-  # Installs amazon-efs-utils for mounting EFS file systems
-  # Uses dnf on AL2023, builds from source on Ubuntu 24.04
-  EfsUtilsInstallerComponent:
+  # Component: Pyxis
+  # Builds the NVIDIA Pyxis SPANK plugin once for each Slurm version in the parent image. A SPANK
+  # plugin must be compiled against the Slurm release that loads it. The loop reads the Slurm
+  # versions from /opt/aws/pcs/scheduler/, so a new PCS-ready DLAMI release with a new Slurm
+  # version gets a matching Pyxis build without template changes.
+  # Ref: https://docs.aws.amazon.com/pcs/latest/userguide/spank_install.html
+  # To move to a newer Pyxis release, change PYXIS_VERSION and PYXIS_COMMIT (the commit the
+  # release tag points to: git ls-remote https://github.com/NVIDIA/pyxis refs/tags/v<version>).
+  PyxisInstallerComponent:
     Type: AWS::ImageBuilder::Component
     Properties:
-      Name: !Sub 'EfsUtilsInstaller-${AWS::StackName}'
-      Description: Install amazon-efs-utils for EFS file system mounting
+      Name: !Sub 'PyxisInstaller-${AWS::StackName}'
+      Description: Build and configure the NVIDIA Pyxis SPANK plugin for each Slurm version
       Version: !Ref SemanticVersion
       Platform: Linux
       SupportedOsVersions:
-        - 'Amazon Linux 2023'
         - 'Ubuntu 24'
       Data: |
-        name: 'EFS Utils Installer'
-        description: 'Installs amazon-efs-utils with optimized watchdog poll interval'
+        name: 'Pyxis Installer'
+        description: 'Builds Pyxis for each Slurm version in /opt/aws/pcs/scheduler and adds it to that version plugstack configuration'
         schemaVersion: 1.0
         phases:
           - name: build
             steps:
-              - name: InstallEfsUtils
+              - name: BuildPyxis
                 action: ExecuteBash
                 inputs:
                   commands:
-                    - set -e
-                    - echo "Installing EFS Utils..."
                     - |
-                      # Detect OS
-                      if [ -f /etc/os-release ]; then
-                        . /etc/os-release
-                        OS_ID="$ID"
-                      else
-                        echo "Unable to detect OS"
+                      set -euo pipefail
+                      PYXIS_VERSION=0.24.0
+                      PYXIS_COMMIT=107519944221822ea1dace4db8e7234b2eaa4cd5
+                      export DEBIAN_FRONTEND=noninteractive
+                      apt-get update
+                      apt-get install -y build-essential git
+                      SRC_DIR=$(mktemp -d)
+                      git clone --depth 1 --branch "v${PYXIS_VERSION}" https://github.com/NVIDIA/pyxis.git "$SRC_DIR"
+                      if [ "$(git -C "$SRC_DIR" rev-parse HEAD)" != "$PYXIS_COMMIT" ]; then
+                        echo "Pyxis v${PYXIS_VERSION} is not at the expected commit ${PYXIS_COMMIT}"
                         exit 1
                       fi
-                      
-                      if [ "$OS_ID" = "amzn" ]; then
-                        # Amazon Linux 2023 - install from repository
-                        echo "Installing EFS utils from dnf repository..."
-                        dnf install -y amazon-efs-utils
-                      elif [ "$OS_ID" = "ubuntu" ]; then
-                        # Ubuntu 24.04 - check if already installed, otherwise build from source
-                        if dpkg -l amazon-efs-utils &>/dev/null; then
-                          echo "EFS utils already installed, skipping build"
-                        else
-                          # Build from source
-                          # Requires: git, binutils, rustc, cargo, pkg-config, libssl-dev, golang-go (for FIPS)
-                          echo "Building EFS utils from source..."
-                          apt-get update
-                          apt-get -y install git binutils rustc cargo pkg-config libssl-dev golang-go
-                          
-                          TEMP_DIR=$(mktemp -d)
-                          cd "$TEMP_DIR"
-                          git clone https://github.com/aws/efs-utils
-                          cd efs-utils
-                          ./build-deb.sh
-                          apt-get -y install ./build/amazon-efs-utils*deb
-                          
-                          cd /
-                          rm -rf "$TEMP_DIR"
-                        fi
-                      else
-                        echo "Unsupported OS: $OS_ID"
+                      BUILT=0
+                      for INCLUDE_DIR in /opt/aws/pcs/scheduler/slurm-*/include; do
+                        [ -f "${INCLUDE_DIR}/slurm/spank.h" ] || continue
+                        SLURM_NAME=$(basename "$(dirname "$INCLUDE_DIR")")
+                        PREFIX="/opt/pyxis/${SLURM_NAME}"
+                        CONF_DIR="/etc/aws/pcs/scheduler/${SLURM_NAME}/plugstack.conf.d"
+                        echo "Building Pyxis ${PYXIS_VERSION} for ${SLURM_NAME}"
+                        make -C "$SRC_DIR" clean
+                        # Pass CPPFLAGS in the environment. The Pyxis Makefile appends it to its
+                        # own flags. A make command-line argument would replace them.
+                        CPPFLAGS="-I${INCLUDE_DIR}" make -C "$SRC_DIR"
+                        make -C "$SRC_DIR" install prefix="$PREFIX"
+                        install -d -m 755 "$CONF_DIR"
+                        install -m 644 "${PREFIX}/share/pyxis/pyxis.conf" "${CONF_DIR}/pyxis.conf"
+                        BUILT=$((BUILT + 1))
+                      done
+                      rm -rf "$SRC_DIR"
+                      if [ "$BUILT" -eq 0 ]; then
+                        echo "No Slurm installations found in /opt/aws/pcs/scheduler"
                         exit 1
                       fi
-                      
-                      # Increase watchdog poll interval to 10 seconds
-                      # Ref: https://github.com/aws/aws-parallelcluster-cookbook/pull/2357
-                      if [ -f "/etc/amazon/efs/efs-utils.conf" ]; then
-                        sed -i 's/^poll_interval_sec = 1$/poll_interval_sec = 10/' /etc/amazon/efs/efs-utils.conf
+                      echo "Built Pyxis for ${BUILT} Slurm version(s)"
+          - name: validate
+            steps:
+              - name: CheckPyxis
+                action: ExecuteBash
+                inputs:
+                  commands:
+                    - |
+                      set -euo pipefail
+                      for INCLUDE_DIR in /opt/aws/pcs/scheduler/slurm-*/include; do
+                        [ -f "${INCLUDE_DIR}/slurm/spank.h" ] || continue
+                        SLURM_NAME=$(basename "$(dirname "$INCLUDE_DIR")")
+                        test -f "/opt/pyxis/${SLURM_NAME}/lib/slurm/spank_pyxis.so"
+                        grep -q "/opt/pyxis/${SLURM_NAME}/lib/slurm/spank_pyxis.so" \
+                          "/etc/aws/pcs/scheduler/${SLURM_NAME}/plugstack.conf.d/pyxis.conf"
+                        echo "Pyxis is configured for ${SLURM_NAME}"
+                      done
+
+  # Component: NVIDIA persistence daemon
+  # Instance health checks in AWS PCS need nvidia-persistenced running on GPU nodes. The
+  # component turns the service on at boot if the parent image has it.
+  NvidiaPersistencedComponent:
+    Type: AWS::ImageBuilder::Component
+    Properties:
+      Name: !Sub 'NvidiaPersistenced-${AWS::StackName}'
+      Description: Turn on the NVIDIA persistence daemon at boot
+      Version: !Ref SemanticVersion
+      Platform: Linux
+      SupportedOsVersions:
+        - 'Ubuntu 24'
+      Data: |
+        name: 'NVIDIA persistence daemon'
+        description: 'Enables nvidia-persistenced at boot if the service is installed'
+        schemaVersion: 1.0
+        phases:
+          - name: build
+            steps:
+              - name: EnablePersistenced
+                action: ExecuteBash
+                inputs:
+                  commands:
+                    - |
+                      set -euo pipefail
+                      if systemctl list-unit-files nvidia-persistenced.service | grep -q nvidia-persistenced; then
+                        systemctl enable nvidia-persistenced.service
+                        echo "nvidia-persistenced is enabled"
+                      else
+                        echo "nvidia-persistenced.service is not installed, skipping"
                       fi
-                    - echo "EFS Utils installation complete"
 
   # Component: CloudWatch Agent Installer
-  # Installs and enables the Amazon CloudWatch agent for metrics and log collection
+  # Installs the Amazon CloudWatch agent if the parent image doesn't have it, and enables it
   CloudWatchAgentInstallerComponent:
     Type: AWS::ImageBuilder::Component
     Properties:
@@ -508,7 +380,6 @@ Resources:
       Version: !Ref SemanticVersion
       Platform: Linux
       SupportedOsVersions:
-        - 'Amazon Linux 2023'
         - 'Ubuntu 24'
       Data: |
         name: 'CloudWatch Agent Installer'
@@ -521,51 +392,20 @@ Resources:
                 action: ExecuteBash
                 inputs:
                   commands:
-                    - set -e
-                    - echo "Installing CloudWatch Agent..."
                     - |
-                      # Detect OS and architecture
-                      if [ -f /etc/os-release ]; then
-                        . /etc/os-release
-                        OS_ID="$ID"
+                      set -euo pipefail
+                      if dpkg -s amazon-cloudwatch-agent >/dev/null 2>&1; then
+                        echo "CloudWatch agent already installed, skipping download"
                       else
-                        echo "Unable to detect OS"
-                        exit 1
+                        ARCH=$(dpkg --print-architecture)
+                        curl -fsSL "https://amazoncloudwatch-agent.s3.amazonaws.com/ubuntu/${ARCH}/latest/amazon-cloudwatch-agent.deb" -o /tmp/amazon-cloudwatch-agent.deb
+                        dpkg -i -E /tmp/amazon-cloudwatch-agent.deb
+                        rm -f /tmp/amazon-cloudwatch-agent.deb
                       fi
-                      
-                      ARCH=$(uname -m)
-                      if [ "$ARCH" = "aarch64" ] || [ "$ARCH" = "arm64" ]; then
-                        TARGET="arm64"
-                      else
-                        TARGET="amd64"
-                      fi
-                      
-                      if [ "$OS_ID" = "amzn" ]; then
-                        # Amazon Linux 2023 - install from repository
-                        echo "Installing CloudWatch agent from dnf repository..."
-                        dnf install -y amazon-cloudwatch-agent
-                        # Enable the systemd service
-                        systemctl enable amazon-cloudwatch-agent
-                      elif [ "$OS_ID" = "ubuntu" ]; then
-                        # Ubuntu 24.04 - check if already installed
-                        if dpkg -l amazon-cloudwatch-agent &>/dev/null; then
-                          echo "CloudWatch agent already installed, skipping download"
-                        else
-                          echo "Installing CloudWatch agent from AWS S3..."
-                          curl -fSsL "https://amazoncloudwatch-agent.s3.amazonaws.com/ubuntu/${TARGET}/latest/amazon-cloudwatch-agent.deb" -o "amazon-cloudwatch-agent.deb"
-                          dpkg -i -E ./amazon-cloudwatch-agent.deb
-                          rm -f amazon-cloudwatch-agent.deb
-                        fi
-                        # Enable the systemd service
-                        systemctl enable amazon-cloudwatch-agent
-                      else
-                        echo "Unsupported OS: $OS_ID"
-                        exit 1
-                      fi
-                    - echo "CloudWatch Agent installation complete"
+                      systemctl enable amazon-cloudwatch-agent
 
   # Component: SSM Agent Installer
-  # Ensures SSM agent is installed and enabled for remote management
+  # Makes sure the SSM agent is installed and running, for remote access to nodes
   SsmAgentInstallerComponent:
     Type: AWS::ImageBuilder::Component
     Properties:
@@ -574,7 +414,6 @@ Resources:
       Version: !Ref SemanticVersion
       Platform: Linux
       SupportedOsVersions:
-        - 'Amazon Linux 2023'
         - 'Ubuntu 24'
       Data: |
         name: 'SSM Agent Installer'
@@ -587,50 +426,16 @@ Resources:
                 action: ExecuteBash
                 inputs:
                   commands:
-                    - set -e
-                    - echo "Installing/Verifying SSM Agent..."
                     - |
-                      # Detect OS and architecture
-                      if [ -f /etc/os-release ]; then
-                        . /etc/os-release
-                        OS_ID="$ID"
+                      set -euo pipefail
+                      # Ubuntu installs the SSM agent as a snap.
+                      # Ref: https://docs.aws.amazon.com/systems-manager/latest/userguide/agent-install-ubuntu-64-snap.html
+                      if snap list amazon-ssm-agent >/dev/null 2>&1; then
+                        echo "SSM agent snap already installed, skipping installation"
                       else
-                        echo "Unable to detect OS"
-                        exit 1
+                        snap install amazon-ssm-agent --classic
                       fi
-                      
-                      ARCH=$(uname -m)
-                      if [ "$ARCH" = "aarch64" ] || [ "$ARCH" = "arm64" ]; then
-                        TARGET="linux_arm64"
-                      else
-                        TARGET="linux_amd64"
-                      fi
-                      
-                      if [ "$OS_ID" = "amzn" ]; then
-                        # Amazon Linux 2023 - SSM agent should be pre-installed
-                        # Ensure it's installed and enabled
-                        echo "Verifying SSM agent on Amazon Linux..."
-                        if ! dnf list installed amazon-ssm-agent &>/dev/null; then
-                          dnf install -y "https://s3.amazonaws.com/ec2-downloads-windows/SSMAgent/latest/${TARGET}/amazon-ssm-agent.rpm"
-                        fi
-                        # Enable the systemd service
-                        systemctl enable amazon-ssm-agent
-                      elif [ "$OS_ID" = "ubuntu" ]; then
-                        # Ubuntu 24.04 - install via snap (recommended method)
-                        # Ref: https://docs.aws.amazon.com/systems-manager/latest/userguide/agent-install-ubuntu-64-snap.html
-                        echo "Installing SSM agent via snap on Ubuntu..."
-                        if ! snap list amazon-ssm-agent &>/dev/null; then
-                          snap install amazon-ssm-agent --classic
-                        else
-                          echo "SSM agent snap already installed, skipping installation"
-                        fi
-                        # Snap services are managed differently - start and enable via snap
-                        snap start amazon-ssm-agent
-                      else
-                        echo "Unsupported OS: $OS_ID"
-                        exit 1
-                      fi
-                    - echo "SSM Agent installation complete"
+                      snap start --enable amazon-ssm-agent
 
   #############################################################################
   # ImageBuilder Infrastructure Configurations
@@ -662,87 +467,34 @@ Resources:
         - m7g.4xlarge
       TerminateInstanceOnFailure: true
 
-
   #############################################################################
   # ImageBuilder Image Recipes
-  # Creates recipes for all 4 OS/architecture combinations
+  # One recipe for each architecture of the PCS-ready DLAMI
   #############################################################################
-
-  # Image Recipe: Amazon Linux 2023 x86_64
-  ImageRecipeAl2023X8664:
-    Type: AWS::ImageBuilder::ImageRecipe
-    Properties:
-      Name: !Sub 'dlami-for-pcs-al2023-x86-64-${AWS::StackName}'
-      Description: DLAMI for PCS recipe - Amazon Linux 2023 x86_64
-      Version: !Ref SemanticVersion
-      ParentImage: !Sub 
-        - '{{resolve:ssm:${SSMPath}}}'
-        - SSMPath: !FindInMap [DLAMIConfigs, al2023, x8664]
-      BlockDeviceMappings:
-        - DeviceName: !FindInMap [DLAMIConfigs, al2023, deviceName]
-          Ebs:
-            VolumeSize: !FindInMap [DLAMIConfigs, al2023, size]
-            VolumeType: gp3
-            DeleteOnTermination: true
-      Components:
-        - ComponentArn: !Ref PcsAgentInstallerComponent
-        - ComponentArn: !Ref Slurm2411InstallerComponent
-        - ComponentArn: !Ref Slurm2505InstallerComponent
-        - ComponentArn: !Ref Slurm2511InstallerComponent
-        - ComponentArn: !Ref SlurmPathConfigComponent
-        - ComponentArn: !Ref EfsUtilsInstallerComponent
-        - ComponentArn: !Ref CloudWatchAgentInstallerComponent
-        - ComponentArn: !Ref SsmAgentInstallerComponent
-
-  # Image Recipe: Amazon Linux 2023 arm64
-  ImageRecipeAl2023Arm64:
-    Type: AWS::ImageBuilder::ImageRecipe
-    Properties:
-      Name: !Sub 'dlami-for-pcs-al2023-arm64-${AWS::StackName}'
-      Description: DLAMI for PCS recipe - Amazon Linux 2023 arm64
-      Version: !Ref SemanticVersion
-      ParentImage: !Sub 
-        - '{{resolve:ssm:${SSMPath}}}'
-        - SSMPath: !FindInMap [DLAMIConfigs, al2023, arm64]
-      BlockDeviceMappings:
-        - DeviceName: !FindInMap [DLAMIConfigs, al2023, deviceName]
-          Ebs:
-            VolumeSize: !FindInMap [DLAMIConfigs, al2023, size]
-            VolumeType: gp3
-            DeleteOnTermination: true
-      Components:
-        - ComponentArn: !Ref PcsAgentInstallerComponent
-        - ComponentArn: !Ref Slurm2411InstallerComponent
-        - ComponentArn: !Ref Slurm2505InstallerComponent
-        - ComponentArn: !Ref Slurm2511InstallerComponent
-        - ComponentArn: !Ref SlurmPathConfigComponent
-        - ComponentArn: !Ref EfsUtilsInstallerComponent
-        - ComponentArn: !Ref CloudWatchAgentInstallerComponent
-        - ComponentArn: !Ref SsmAgentInstallerComponent
 
   # Image Recipe: Ubuntu 24.04 x86_64
   ImageRecipeUbuntu2404X8664:
     Type: AWS::ImageBuilder::ImageRecipe
     Properties:
       Name: !Sub 'dlami-for-pcs-ubuntu2404-x86-64-${AWS::StackName}'
-      Description: DLAMI for PCS recipe - Ubuntu 24.04 x86_64
+      Description: PCS-ready DLAMI with Pyxis and Enroot - Ubuntu 24.04 x86_64
       Version: !Ref SemanticVersion
-      ParentImage: !Sub 
-        - '{{resolve:ssm:${SSMPath}}}'
-        - SSMPath: !FindInMap [DLAMIConfigs, ubuntu2404, x8664]
+      # The ssm: prefix makes Image Builder read the parameter at the start of each build, so
+      # every build uses the newest PCS-ready DLAMI. A CloudFormation {{resolve:ssm:...}}
+      # reference would fix the AMI ID when the stack is created.
+      ParentImage: !Sub
+        - 'ssm:${SSMPath}'
+        - SSMPath: !FindInMap [ParentImages, ubuntu2404, x8664]
       BlockDeviceMappings:
-        - DeviceName: !FindInMap [DLAMIConfigs, ubuntu2404, deviceName]
+        - DeviceName: !FindInMap [ParentImages, ubuntu2404, deviceName]
           Ebs:
-            VolumeSize: !FindInMap [DLAMIConfigs, ubuntu2404, size]
+            VolumeSize: !FindInMap [ParentImages, ubuntu2404, size]
             VolumeType: gp3
             DeleteOnTermination: true
       Components:
-        - ComponentArn: !Ref PcsAgentInstallerComponent
-        - ComponentArn: !Ref Slurm2411InstallerComponent
-        - ComponentArn: !Ref Slurm2505InstallerComponent
-        - ComponentArn: !Ref Slurm2511InstallerComponent
-        - ComponentArn: !Ref SlurmPathConfigComponent
-        - ComponentArn: !Ref EfsUtilsInstallerComponent
+        - ComponentArn: !Ref EnrootInstallerComponent
+        - ComponentArn: !Ref PyxisInstallerComponent
+        - ComponentArn: !Ref NvidiaPersistencedComponent
         - ComponentArn: !Ref CloudWatchAgentInstallerComponent
         - ComponentArn: !Ref SsmAgentInstallerComponent
 
@@ -751,24 +503,24 @@ Resources:
     Type: AWS::ImageBuilder::ImageRecipe
     Properties:
       Name: !Sub 'dlami-for-pcs-ubuntu2404-arm64-${AWS::StackName}'
-      Description: DLAMI for PCS recipe - Ubuntu 24.04 arm64
+      Description: PCS-ready DLAMI with Pyxis and Enroot - Ubuntu 24.04 arm64
       Version: !Ref SemanticVersion
-      ParentImage: !Sub 
-        - '{{resolve:ssm:${SSMPath}}}'
-        - SSMPath: !FindInMap [DLAMIConfigs, ubuntu2404, arm64]
+      # The ssm: prefix makes Image Builder read the parameter at the start of each build, so
+      # every build uses the newest PCS-ready DLAMI. A CloudFormation {{resolve:ssm:...}}
+      # reference would fix the AMI ID when the stack is created.
+      ParentImage: !Sub
+        - 'ssm:${SSMPath}'
+        - SSMPath: !FindInMap [ParentImages, ubuntu2404, arm64]
       BlockDeviceMappings:
-        - DeviceName: !FindInMap [DLAMIConfigs, ubuntu2404, deviceName]
+        - DeviceName: !FindInMap [ParentImages, ubuntu2404, deviceName]
           Ebs:
-            VolumeSize: !FindInMap [DLAMIConfigs, ubuntu2404, size]
+            VolumeSize: !FindInMap [ParentImages, ubuntu2404, size]
             VolumeType: gp3
             DeleteOnTermination: true
       Components:
-        - ComponentArn: !Ref PcsAgentInstallerComponent
-        - ComponentArn: !Ref Slurm2411InstallerComponent
-        - ComponentArn: !Ref Slurm2505InstallerComponent
-        - ComponentArn: !Ref Slurm2511InstallerComponent
-        - ComponentArn: !Ref SlurmPathConfigComponent
-        - ComponentArn: !Ref EfsUtilsInstallerComponent
+        - ComponentArn: !Ref EnrootInstallerComponent
+        - ComponentArn: !Ref PyxisInstallerComponent
+        - ComponentArn: !Ref NvidiaPersistencedComponent
         - ComponentArn: !Ref CloudWatchAgentInstallerComponent
         - ComponentArn: !Ref SsmAgentInstallerComponent
 
@@ -777,53 +529,19 @@ Resources:
   # Configures AMI naming and distribution to current region
   #############################################################################
 
-  # Distribution Configuration: Amazon Linux 2023 x86_64
-  DistributionConfigAl2023X8664:
-    Type: AWS::ImageBuilder::DistributionConfiguration
-    Properties:
-      Name: !Sub 'dlami-for-pcs-dist-al2023-x86-64-${AWS::StackName}'
-      Description: Distribution configuration for DLAMI PCS AMI - AL2023 x86_64
-      Distributions:
-        - Region: !Ref 'AWS::Region'
-          AmiDistributionConfiguration:
-            Name: 'dlami-for-pcs-base-al2023-x86_64 {{ imagebuilder:buildDate }}'
-            Description: PCS-ready AMI based on DLAMI Base GPU - Amazon Linux 2023 x86_64
-            AmiTags:
-              Name: dlami-for-pcs-base-al2023-x86_64
-              SourceStack: !Ref 'AWS::StackName'
-              OS: al2023
-              Architecture: x86_64
-
-  # Distribution Configuration: Amazon Linux 2023 arm64
-  DistributionConfigAl2023Arm64:
-    Type: AWS::ImageBuilder::DistributionConfiguration
-    Properties:
-      Name: !Sub 'dlami-for-pcs-dist-al2023-arm64-${AWS::StackName}'
-      Description: Distribution configuration for DLAMI PCS AMI - AL2023 arm64
-      Distributions:
-        - Region: !Ref 'AWS::Region'
-          AmiDistributionConfiguration:
-            Name: 'dlami-for-pcs-base-al2023-arm64 {{ imagebuilder:buildDate }}'
-            Description: PCS-ready AMI based on DLAMI Base GPU - Amazon Linux 2023 arm64
-            AmiTags:
-              Name: dlami-for-pcs-base-al2023-arm64
-              SourceStack: !Ref 'AWS::StackName'
-              OS: al2023
-              Architecture: arm64
-
   # Distribution Configuration: Ubuntu 24.04 x86_64
   DistributionConfigUbuntu2404X8664:
     Type: AWS::ImageBuilder::DistributionConfiguration
     Properties:
       Name: !Sub 'dlami-for-pcs-dist-ubuntu2404-x86-64-${AWS::StackName}'
-      Description: Distribution configuration for DLAMI PCS AMI - Ubuntu 24.04 x86_64
+      Description: Distribution configuration for PCS-ready DLAMI with Pyxis - Ubuntu 24.04 x86_64
       Distributions:
         - Region: !Ref 'AWS::Region'
           AmiDistributionConfiguration:
-            Name: 'dlami-for-pcs-base-ubuntu2404-x86_64 {{ imagebuilder:buildDate }}'
-            Description: PCS-ready AMI based on DLAMI Base GPU - Ubuntu 24.04 x86_64
+            Name: 'dlami-for-pcs-pyxis-ubuntu2404-x86_64 {{ imagebuilder:buildDate }}'
+            Description: AWS PCS-ready DLAMI with Pyxis and Enroot - Ubuntu 24.04 x86_64
             AmiTags:
-              Name: dlami-for-pcs-base-ubuntu2404-x86_64
+              Name: dlami-for-pcs-pyxis-ubuntu2404-x86_64
               SourceStack: !Ref 'AWS::StackName'
               OS: ubuntu2404
               Architecture: x86_64
@@ -833,18 +551,17 @@ Resources:
     Type: AWS::ImageBuilder::DistributionConfiguration
     Properties:
       Name: !Sub 'dlami-for-pcs-dist-ubuntu2404-arm64-${AWS::StackName}'
-      Description: Distribution configuration for DLAMI PCS AMI - Ubuntu 24.04 arm64
+      Description: Distribution configuration for PCS-ready DLAMI with Pyxis - Ubuntu 24.04 arm64
       Distributions:
         - Region: !Ref 'AWS::Region'
           AmiDistributionConfiguration:
-            Name: 'dlami-for-pcs-base-ubuntu2404-arm64 {{ imagebuilder:buildDate }}'
-            Description: PCS-ready AMI based on DLAMI Base GPU - Ubuntu 24.04 arm64
+            Name: 'dlami-for-pcs-pyxis-ubuntu2404-arm64 {{ imagebuilder:buildDate }}'
+            Description: AWS PCS-ready DLAMI with Pyxis and Enroot - Ubuntu 24.04 arm64
             AmiTags:
-              Name: dlami-for-pcs-base-ubuntu2404-arm64
+              Name: dlami-for-pcs-pyxis-ubuntu2404-arm64
               SourceStack: !Ref 'AWS::StackName'
               OS: ubuntu2404
               Architecture: arm64
-
 
   #############################################################################
   # SSM Parameter Publishing Resources
@@ -940,11 +657,7 @@ Resources:
               image_name = image.get('name', '')
               param_path = None
               
-              if 'al2023-x86-64' in image_name:
-                  param_path = f"{prefix}/al2023/x86_64/latest"
-              elif 'al2023-arm64' in image_name:
-                  param_path = f"{prefix}/al2023/arm64/latest"
-              elif 'ubuntu2404-x86-64' in image_name:
+              if 'ubuntu2404-x86-64' in image_name:
                   param_path = f"{prefix}/ubuntu2404/x86_64/latest"
               elif 'ubuntu2404-arm64' in image_name:
                   param_path = f"{prefix}/ubuntu2404/arm64/latest"
@@ -1000,51 +713,11 @@ Resources:
   # Image Pipelines
   #############################################################################
 
-  ImagePipelineAl2023X8664:
-    Type: AWS::ImageBuilder::ImagePipeline
-    Properties:
-      Name: !Sub 'dlami-for-pcs-al2023-x86-64-${AWS::StackName}'
-      Description: Pipeline for DLAMI for PCS - Amazon Linux 2023 x86_64
-      ImageRecipeArn: !Ref ImageRecipeAl2023X8664
-      InfrastructureConfigurationArn: !Ref InfrastructureConfigX8664
-      DistributionConfigurationArn: !Ref DistributionConfigAl2023X8664
-      Status: ENABLED
-      ImageTestsConfiguration:
-        ImageTestsEnabled: false
-      Schedule: !If
-        - HasSchedule
-        - ScheduleExpression: !If
-            - IsWeeklySchedule
-            - !FindInMap [ScheduleExpressions, Weekly, expression]
-            - !FindInMap [ScheduleExpressions, Monthly, expression]
-          PipelineExecutionStartCondition: EXPRESSION_MATCH_ONLY
-        - !Ref 'AWS::NoValue'
-
-  ImagePipelineAl2023Arm64:
-    Type: AWS::ImageBuilder::ImagePipeline
-    Properties:
-      Name: !Sub 'dlami-for-pcs-al2023-arm64-${AWS::StackName}'
-      Description: Pipeline for DLAMI for PCS - Amazon Linux 2023 arm64
-      ImageRecipeArn: !Ref ImageRecipeAl2023Arm64
-      InfrastructureConfigurationArn: !Ref InfrastructureConfigArm64
-      DistributionConfigurationArn: !Ref DistributionConfigAl2023Arm64
-      Status: ENABLED
-      ImageTestsConfiguration:
-        ImageTestsEnabled: false
-      Schedule: !If
-        - HasSchedule
-        - ScheduleExpression: !If
-            - IsWeeklySchedule
-            - !FindInMap [ScheduleExpressions, Weekly, expression]
-            - !FindInMap [ScheduleExpressions, Monthly, expression]
-          PipelineExecutionStartCondition: EXPRESSION_MATCH_ONLY
-        - !Ref 'AWS::NoValue'
-
   ImagePipelineUbuntu2404X8664:
     Type: AWS::ImageBuilder::ImagePipeline
     Properties:
       Name: !Sub 'dlami-for-pcs-ubuntu2404-x86-64-${AWS::StackName}'
-      Description: Pipeline for DLAMI for PCS - Ubuntu 24.04 x86_64
+      Description: Pipeline for PCS-ready DLAMI with Pyxis - Ubuntu 24.04 x86_64
       ImageRecipeArn: !Ref ImageRecipeUbuntu2404X8664
       InfrastructureConfigurationArn: !Ref InfrastructureConfigX8664
       DistributionConfigurationArn: !Ref DistributionConfigUbuntu2404X8664
@@ -1064,7 +737,7 @@ Resources:
     Type: AWS::ImageBuilder::ImagePipeline
     Properties:
       Name: !Sub 'dlami-for-pcs-ubuntu2404-arm64-${AWS::StackName}'
-      Description: Pipeline for DLAMI for PCS - Ubuntu 24.04 arm64
+      Description: Pipeline for PCS-ready DLAMI with Pyxis - Ubuntu 24.04 arm64
       ImageRecipeArn: !Ref ImageRecipeUbuntu2404Arm64
       InfrastructureConfigurationArn: !Ref InfrastructureConfigArm64
       DistributionConfigurationArn: !Ref DistributionConfigUbuntu2404Arm64
@@ -1079,7 +752,6 @@ Resources:
             - !FindInMap [ScheduleExpressions, Monthly, expression]
           PipelineExecutionStartCondition: EXPRESSION_MATCH_ONLY
         - !Ref 'AWS::NoValue'
-
 
   #############################################################################
   # AMI Lifecycle Policy Resources
@@ -1128,19 +800,10 @@ Resources:
             # Always keep at least 1 AMI visible even if older than threshold
             RetainAtLeast: 1
 
-
 Outputs:
   #############################################################################
   # Pipeline ARNs
   #############################################################################
-
-  PipelineAl2023X8664Arn:
-    Description: ARN of the Amazon Linux 2023 x86_64 Image Pipeline
-    Value: !Ref ImagePipelineAl2023X8664
-
-  PipelineAl2023Arm64Arn:
-    Description: ARN of the Amazon Linux 2023 arm64 Image Pipeline
-    Value: !Ref ImagePipelineAl2023Arm64
 
   PipelineUbuntu2404X8664Arn:
     Description: ARN of the Ubuntu 24.04 x86_64 Image Pipeline
@@ -1153,16 +816,6 @@ Outputs:
   #############################################################################
   # SSM Parameter Paths (only shown when SSM publishing is enabled)
   #############################################################################
-
-  SsmParameterAl2023X8664:
-    Condition: EnableSsmPublishing
-    Description: SSM Parameter path for Amazon Linux 2023 x86_64 AMI ID
-    Value: !Sub '${SsmParameterPrefix}/al2023/x86_64/latest'
-
-  SsmParameterAl2023Arm64:
-    Condition: EnableSsmPublishing
-    Description: SSM Parameter path for Amazon Linux 2023 arm64 AMI ID
-    Value: !Sub '${SsmParameterPrefix}/al2023/arm64/latest'
 
   SsmParameterUbuntu2404X8664:
     Condition: EnableSsmPublishing
@@ -1190,29 +843,17 @@ Outputs:
   # Component ARNs
   #############################################################################
 
-  PcsAgentInstallerComponentArn:
-    Description: ARN of the PCS Agent Installer component
-    Value: !Ref PcsAgentInstallerComponent
+  EnrootInstallerComponentArn:
+    Description: ARN of the Enroot Installer component
+    Value: !Ref EnrootInstallerComponent
 
-  Slurm2411InstallerComponentArn:
-    Description: ARN of the Slurm 24.11 Installer component
-    Value: !Ref Slurm2411InstallerComponent
+  PyxisInstallerComponentArn:
+    Description: ARN of the Pyxis Installer component
+    Value: !Ref PyxisInstallerComponent
 
-  Slurm2505InstallerComponentArn:
-    Description: ARN of the Slurm 25.05 Installer component
-    Value: !Ref Slurm2505InstallerComponent
-
-  Slurm2511InstallerComponentArn:
-    Description: ARN of the Slurm 25.11 Installer component
-    Value: !Ref Slurm2511InstallerComponent
-
-  SlurmPathConfigComponentArn:
-    Description: ARN of the Slurm PATH Configuration component
-    Value: !Ref SlurmPathConfigComponent
-
-  EfsUtilsInstallerComponentArn:
-    Description: ARN of the EFS Utils Installer component
-    Value: !Ref EfsUtilsInstallerComponent
+  NvidiaPersistencedComponentArn:
+    Description: ARN of the NVIDIA persistence daemon component
+    Value: !Ref NvidiaPersistencedComponent
 
   CloudWatchAgentInstallerComponentArn:
     Description: ARN of the CloudWatch Agent Installer component

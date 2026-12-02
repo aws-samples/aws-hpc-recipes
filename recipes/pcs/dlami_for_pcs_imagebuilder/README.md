@@ -1,27 +1,31 @@
 # DLAMI for PCS (ImageBuilder)
 
-Build [AWS PCS](https://docs.aws.amazon.com/pcs/)-ready AMIs from [DLAMI Base GPU](https://docs.aws.amazon.com/dlami/latest/devguide/overview-base.html) images using [EC2 Image Builder](https://docs.aws.amazon.com/imagebuilder/) pipelines.
+Keep a custom AMI current with [EC2 Image Builder](https://docs.aws.amazon.com/imagebuilder/). This recipe adds [Pyxis](https://github.com/NVIDIA/pyxis) and [Enroot](https://github.com/NVIDIA/enroot) to the [AWS PCS-ready DLAMI](https://docs.aws.amazon.com/pcs/latest/userguide/working-with_ami_pcs-ready-dlami.html), and rebuilds the image when the PCS service team publishes a new release.
 
 ## Overview
 
-This recipe deploys Image Builder pipelines that create PCS-compatible AMIs based on the [Deep Learning Base AMI](https://docs.aws.amazon.com/dlami/latest/devguide/overview-base.html). It's designed for users running GPU-accelerated workloads (ML training, simulation, rendering, etc.) on AWS Parallel Computing Service.
+The PCS service team publishes the PCS-ready DLAMI, an Ubuntu 24.04 image based on the [Deep Learning Base AMI](https://docs.aws.amazon.com/dlami/latest/devguide/overview-base.html). It includes the NVIDIA driver, CUDA, EFA, the PCS agent, every Slurm version that PCS supports, and EFS utilities. It doesn't include application software. You add that in your own AMI, built on top of the PCS-ready DLAMI.
+
+This recipe is an example of that pattern. It adds Pyxis and Enroot, so Slurm jobs can run containers with `srun --container-image`. The same pipeline, schedule, SSM publishing, rebuild trigger, and lifecycle policy work for any software you want to add. Replace or add Image Builder components to change what goes into the image.
 
 **What you get:**
 
-- Four AMI pipelines covering Amazon Linux 2023 and Ubuntu 24.04 on both x86_64 and arm64
-- Each AMI pre-installed with: AWS PCS Agent, Slurm 24.11, 25.05 & 25.11, EFS Utils, CloudWatch Agent, SSM Agent
-- Flexible build options: manual triggers, scheduled builds (weekly/monthly), or automatic rebuilds when AWS releases new DLAMIs
-- Optional SSM Parameter Store publishing for easy AMI discovery in your infrastructure code
-- Optional lifecycle policy to automatically deprecate old AMIs (keeps your console clean without breaking existing PCS clusters)
+- Two AMI pipelines, Ubuntu 24.04 on x86_64 and on arm64
+- Each AMI has everything in the PCS-ready DLAMI, plus:
+  - Enroot 4.2.1, configured for a multi-user cluster
+  - Pyxis 0.24.0, compiled separately for each Slurm version in the image
+  - The NVIDIA persistence daemon turned on at boot, if the parent image has it
+  - The CloudWatch agent and SSM agent, installed if the parent image doesn't have them
+- Manual builds, scheduled builds (weekly or monthly), or automatic rebuilds when a new PCS-ready DLAMI is published
+- Optional publishing of AMI IDs to SSM Parameter Store
+- Optional lifecycle policy to deprecate old AMIs. Deprecated AMIs still work with existing PCS clusters.
 
 **AMIs produced:**
 
 | AMI Name | OS | Architecture |
 |----------|-----|--------------|
-| `dlami-for-pcs-base-al2023-x86_64` | Amazon Linux 2023 | x86_64 |
-| `dlami-for-pcs-base-al2023-arm64` | Amazon Linux 2023 | arm64 |
-| `dlami-for-pcs-base-ubuntu2404-x86_64` | Ubuntu 24.04 | x86_64 |
-| `dlami-for-pcs-base-ubuntu2404-arm64` | Ubuntu 24.04 | arm64 |
+| `dlami-for-pcs-pyxis-ubuntu2404-x86_64` | Ubuntu 24.04 | x86_64 |
+| `dlami-for-pcs-pyxis-ubuntu2404-arm64` | Ubuntu 24.04 | arm64 |
 
 ## Architecture
 
@@ -29,37 +33,29 @@ This recipe deploys Image Builder pipelines that create PCS-compatible AMIs base
 flowchart TB
     subgraph MainStack[Main Stack - Your PCS Region]
         subgraph Components[ImageBuilder Components]
-            C1[PCS Agent]
-            C2[Slurm 24.11 + 25.05 + 25.11]
-            C3[EFS Utils]
+            C1[Enroot]
+            C2[Pyxis, one build per Slurm version]
+            C3[NVIDIA persistence daemon]
             C4[CloudWatch + SSM Agents]
         end
 
         subgraph Recipes[Image Recipes]
-            R1[AL2023 x86_64]
-            R2[AL2023 arm64]
-            R3[Ubuntu 24.04 x86_64]
-            R4[Ubuntu 24.04 arm64]
+            R1[Ubuntu 24.04 x86_64]
+            R2[Ubuntu 24.04 arm64]
         end
 
         subgraph Pipelines[Image Pipelines]
-            P1[Pipeline 1: AL2023 x86]
-            P2[Pipeline 2: AL2023 arm64]
-            P3[Pipeline 3: Ubuntu x86]
-            P4[Pipeline 4: Ubuntu arm64]
+            P1[Pipeline 1: x86_64]
+            P2[Pipeline 2: arm64]
         end
 
         Components --> Recipes
         R1 --> P1
         R2 --> P2
-        R3 --> P3
-        R4 --> P4
 
         AMIs[(Built AMIs)]
         P1 --> AMIs
         P2 --> AMIs
-        P3 --> AMIs
-        P4 --> AMIs
 
         subgraph Optional[Optional Features]
             SSM_Lambda[Lambda: SSM Update]
@@ -73,7 +69,7 @@ flowchart TB
     end
 
     subgraph TriggerStack[Trigger Stack - us-west-2]
-        SNS[AWS DLAMI SNS Topic]
+        SNS[PCS-ready DLAMI release SNS topic]
         SQS[SQS Queue]
         TriggerLambda[Lambda: Trigger]
         SNS --> SQS
@@ -83,10 +79,10 @@ flowchart TB
     subgraph Inputs[Build Triggers]
         User((Manual))
         Schedule[Scheduled: Weekly/Monthly]
-        DLAMI_SSM[AWS DLAMI SSM Params]
+        PCS_SSM[PCS-ready DLAMI SSM parameters]
     end
 
-    DLAMI_SSM --> Recipes
+    PCS_SSM -->|read at each build| Pipelines
     User --> Pipelines
     Schedule --> Pipelines
     TriggerLambda -->|cross-region| Pipelines
@@ -101,9 +97,9 @@ flowchart TB
 
 ## Quick Start
 
-### 1. Deploy the Stack (~5-10 minutes)
+### 1. Deploy the stack (about 5 minutes)
 
-Deploy in the **same region where you run PCS** (pipelines build AMIs locally):
+Deploy in the **same Region where you run PCS**. The pipelines build AMIs in the stack's Region.
 
 ```shell
 aws cloudformation create-stack \
@@ -113,54 +109,86 @@ aws cloudformation create-stack \
     --template-url https://aws-hpc-recipes.s3.us-east-1.amazonaws.com/main/recipes/pcs/dlami_for_pcs_imagebuilder/assets/dlami-for-pcs.yaml
 ```
 
-Or use the [CloudFormation Console](https://console.aws.amazon.com/cloudformation) with this template URL:
+Or use the [CloudFormation console](https://console.aws.amazon.com/cloudformation) with this template URL:
 ```
 https://aws-hpc-recipes.s3.us-east-1.amazonaws.com/main/recipes/pcs/dlami_for_pcs_imagebuilder/assets/dlami-for-pcs.yaml
 ```
 
 ### 2. Build an AMI
 
-By default, builds are manual. Trigger a pipeline:
+Builds are manual by default. To start a build:
 
 ```shell
-# Get pipeline ARN (example: AL2023 x86_64)
+# Get the pipeline ARN (example: x86_64)
 PIPELINE_ARN=$(aws cloudformation describe-stacks \
     --region us-east-2 \
     --stack-name dlami-for-pcs \
-    --query "Stacks[0].Outputs[?OutputKey=='PipelineAl2023X8664Arn'].OutputValue" \
+    --query "Stacks[0].Outputs[?OutputKey=='PipelineUbuntu2404X8664Arn'].OutputValue" \
     --output text)
 
-# Start the build (~30-45 minutes per AMI)
-aws imagebuilder start-image-pipeline-execution --image-pipeline-arn $PIPELINE_ARN
+# Start the build
+aws imagebuilder start-image-pipeline-execution --region us-east-2 --image-pipeline-arn $PIPELINE_ARN
 ```
 
-Or use the [Image Builder Console](https://console.aws.amazon.com/imagebuilder/home#/pipelines): select a pipeline → **Actions** → **Run pipeline**.
+Or use the [Image Builder console](https://console.aws.amazon.com/imagebuilder/home#/pipelines): select a pipeline, then choose **Actions**, **Run pipeline**.
 
 ### 3. Get the AMI ID
 
 ```shell
-# List your built AMIs
 aws ec2 describe-images \
+    --region us-east-2 \
     --owners self \
-    --filters "Name=name,Values=dlami-for-pcs-*" \
+    --filters "Name=name,Values=dlami-for-pcs-pyxis-*" \
     --query 'Images[*].{Name:Name,ImageId:ImageId,Created:CreationDate}' \
     --output table
 ```
+
+### 4. Use the AMI in a cluster
+
+Set the AMI ID on a PCS compute node group. Use the PCS console, the `--ami-id` option of `aws pcs create-compute-node-group` or `aws pcs update-compute-node-group`, or the `AmiId` property of `AWS::PCS::ComputeNodeGroup` in CloudFormation. The cluster can use any Slurm version that PCS supports, because Pyxis is built for each one.
+
+### 5. Run a container
+
+Connect to the login node and run:
+
+```shell
+srun -N 1 --container-image=ubuntu:24.04 cat /etc/os-release
+```
+
+Your home directory is mounted in the container by default, so the job can read and write your files:
+
+```shell
+srun -N 1 --container-image=ubuntu:24.04 ls ~
+```
+
+To run a container without your home directory, add `--no-container-mount-home`:
+
+```shell
+srun -N 1 --container-image=ubuntu:24.04 --no-container-mount-home ls ~
+```
+
+On a GPU instance, the Enroot NVIDIA hook makes the GPUs available in the container:
+
+```shell
+srun -N 1 --gpus=1 --container-image=nvidia/cuda:13.0.0-base-ubuntu24.04 nvidia-smi
+```
+
+For multi-node MPI jobs in containers, add `--mpi=pmix`. The PCS Slurm build includes PMIx, and the recipe turns on the Enroot hook that passes the PMIx settings into the container.
 
 ## Parameters
 
 | Parameter | Default | Description |
 |-----------|---------|-------------|
-| `SemanticVersion` | `1.0.0` | Version for ImageBuilder recipes (format: X.Y.Z) |
-| `BuildSchedule` | `Manual` | Build frequency: `Manual`, `Weekly` (Sundays 00:00 UTC), or `Monthly` (1st of month) |
-| `PublishToSsm` | `false` | Publish AMI IDs to [SSM Parameter Store](https://docs.aws.amazon.com/systems-manager/latest/userguide/systems-manager-parameter-store.html) for easy discovery |
-| `SsmParameterPrefix` | `/dlami-for-pcs` | Prefix for SSM parameters (e.g., `/dlami-for-pcs/al2023/x86_64/latest`) |
-| `EnableLifecyclePolicy` | `false` | Auto-deprecate old AMIs to reduce console clutter |
-| `LifecycleDeprecateAfterWeeks` | `4` | Deprecate AMIs older than N weeks (1-52) |
+| `SemanticVersion` | `1.0.0` | Version for ImageBuilder recipes and components (format: X.Y.Z). Increase it when you change a component. |
+| `BuildSchedule` | `Manual` | Build frequency: `Manual`, `Weekly` (Sundays 00:00 UTC), or `Monthly` (1st of the month) |
+| `PublishToSsm` | `false` | Publish AMI IDs to [SSM Parameter Store](https://docs.aws.amazon.com/systems-manager/latest/userguide/systems-manager-parameter-store.html) |
+| `SsmParameterPrefix` | `/dlami-for-pcs` | Prefix for SSM parameters (for example, `/dlami-for-pcs/ubuntu2404/x86_64/latest`) |
+| `EnableLifecyclePolicy` | `false` | Deprecate old AMIs |
+| `LifecycleDeprecateAfterWeeks` | `4` | Deprecate AMIs older than this many weeks (1-52) |
 
 ## Scheduled Builds
 
-For automated AMI freshness, deploy with a build schedule:
+To rebuild on a schedule, deploy with a build schedule:
 
 ```shell
 aws cloudformation create-stack \
@@ -175,50 +203,49 @@ aws cloudformation create-stack \
 ```
 
 This configuration:
-- Rebuilds all 4 AMIs every Sunday at midnight UTC
-- Publishes AMI IDs to SSM parameters for easy reference
-- Deprecates AMIs older than 4 weeks (they remain usable, just hidden from searches)
+- Rebuilds both AMIs every Sunday at midnight UTC
+- Publishes the AMI IDs to SSM parameters
+- Deprecates AMIs older than 4 weeks. They remain usable, but are hidden from searches.
+
+Each build starts from the newest PCS-ready DLAMI. The image recipes give the parent image as `ssm:<parameter>`, so Image Builder reads the PCS-ready DLAMI SSM parameter when each build starts.
 
 ## SSM Parameter Publishing
 
-Enable `PublishToSsm=true` to automatically publish AMI IDs to [SSM Parameter Store](https://docs.aws.amazon.com/systems-manager/latest/userguide/systems-manager-parameter-store.html) after each successful build. This makes it easy to reference the latest AMIs in your infrastructure code.
+Set `PublishToSsm=true` to publish the AMI IDs to [SSM Parameter Store](https://docs.aws.amazon.com/systems-manager/latest/userguide/systems-manager-parameter-store.html) after each successful build. Your infrastructure code can then refer to the newest AMI by parameter name.
 
 **SSM parameter paths:**
-- `/dlami-for-pcs/al2023/x86_64/latest`
-- `/dlami-for-pcs/al2023/arm64/latest`
 - `/dlami-for-pcs/ubuntu2404/x86_64/latest`
 - `/dlami-for-pcs/ubuntu2404/arm64/latest`
 
-(Customize the prefix with `SsmParameterPrefix`)
+Change the prefix with `SsmParameterPrefix`.
 
 **Use in CloudFormation:**
 ```yaml
-# Always resolves to the latest built AMI
-ImageId: '{{resolve:ssm:/dlami-for-pcs/al2023/x86_64/latest}}'
+# Resolves to the newest built AMI when the stack is created or updated
+AmiId: '{{resolve:ssm:/dlami-for-pcs/ubuntu2404/x86_64/latest}}'
 ```
 
-**Retrieve via CLI:**
+**Get the value with the AWS CLI:**
 ```shell
-aws ssm get-parameter --name /dlami-for-pcs/al2023/x86_64/latest --query 'Parameter.Value' --output text
+aws ssm get-parameter --name /dlami-for-pcs/ubuntu2404/x86_64/latest --query 'Parameter.Value' --output text
 ```
 
-## Auto-Rebuild on DLAMI Updates
+## Auto-Rebuild on PCS-ready DLAMI Releases
 
-AWS publishes DLAMI updates approximately weekly to a public SNS topic. You can deploy an optional trigger stack that automatically starts your pipelines when new DLAMIs are released.
+The PCS service team announces each PCS-ready DLAMI release on a public SNS topic, `arn:aws:sns:us-west-2:265886551188:pcs-ready-dlami-release-notifications`. A release can bring a new driver, a new PCS agent, or a new Slurm version. You can deploy an optional trigger stack that starts your pipelines when a release is published.
 
 **Architecture:**
 ```
-AWS DLAMI SNS Topic (us-west-2) → SQS Queue → Lambda → Your ImageBuilder Pipelines
+PCS-ready DLAMI release SNS topic (us-west-2) → SQS queue → Lambda → your Image Builder pipelines
 ```
 
-**Deploy the trigger stack** (must be in `us-west-2` where the SNS topic lives):
+**Deploy the trigger stack** in `us-west-2`, where the SNS topic is:
 
 ```shell
-# Set your main stack's region and name
+# Set your main stack's Region and name
 REGION=us-east-2
 STACK_NAME=dlami-for-pcs
 
-# Deploy trigger in us-west-2
 aws cloudformation create-stack \
     --region us-west-2 \
     --capabilities CAPABILITY_IAM \
@@ -226,105 +253,119 @@ aws cloudformation create-stack \
     --template-url https://aws-hpc-recipes.s3.us-east-1.amazonaws.com/main/recipes/pcs/dlami_for_pcs_imagebuilder/assets/dlami-update-trigger.yaml \
     --parameters \
         ParameterKey=TargetRegion,ParameterValue=${REGION} \
-        ParameterKey=PipelineAl2023X8664Arn,ParameterValue=$(aws cloudformation describe-stacks --region ${REGION} --stack-name ${STACK_NAME} --query "Stacks[0].Outputs[?OutputKey=='PipelineAl2023X8664Arn'].OutputValue" --output text) \
-        ParameterKey=PipelineAl2023Arm64Arn,ParameterValue=$(aws cloudformation describe-stacks --region ${REGION} --stack-name ${STACK_NAME} --query "Stacks[0].Outputs[?OutputKey=='PipelineAl2023Arm64Arn'].OutputValue" --output text) \
         ParameterKey=PipelineUbuntu2404X8664Arn,ParameterValue=$(aws cloudformation describe-stacks --region ${REGION} --stack-name ${STACK_NAME} --query "Stacks[0].Outputs[?OutputKey=='PipelineUbuntu2404X8664Arn'].OutputValue" --output text) \
         ParameterKey=PipelineUbuntu2404Arm64Arn,ParameterValue=$(aws cloudformation describe-stacks --region ${REGION} --stack-name ${STACK_NAME} --query "Stacks[0].Outputs[?OutputKey=='PipelineUbuntu2404Arm64Arn'].OutputValue" --output text)
 ```
 
-The trigger stack subscribes to AWS's DLAMI update notifications and invokes your pipelines cross-region whenever a new DLAMI is published.
+The trigger stack starts both pipelines in your Region each time a message arrives.
 
-**Cleanup:** Delete the trigger stack before deleting the main stack:
+**Cleanup:** Delete the trigger stack before you delete the main stack:
 ```shell
 aws cloudformation delete-stack --region us-west-2 --stack-name dlami-update-trigger
 ```
 
 ## AMI Lifecycle Management
 
-With weekly or event-driven builds, AMIs accumulate quickly. Enable lifecycle management to keep your EC2 console clean:
+With weekly or event-driven builds, AMIs accumulate. Turn on lifecycle management to deprecate old ones:
 
 ```shell
 --parameters ParameterKey=EnableLifecyclePolicy,ParameterValue=true
 ```
 
 **How it works:**
-- AMIs older than `LifecycleDeprecateAfterWeeks` are marked as **deprecated**
-- Deprecated AMIs **remain fully functional** — PCS compute node groups can still launch instances
-- Deprecated AMIs are hidden from EC2 console searches and `describe-images` (use `--include-deprecated` to see them)
-- At least 1 AMI is always kept visible, regardless of age
+- AMIs older than `LifecycleDeprecateAfterWeeks` are marked as **deprecated**.
+- Deprecated AMIs **still work**. PCS compute node groups can still launch instances from them.
+- Deprecated AMIs don't appear in EC2 console searches or `describe-images` results. Use `--include-deprecated` to see them.
+- At least 1 AMI always stays visible, regardless of age.
 
-**To also delete old AMIs** (and reclaim snapshot storage), manually add a DELETE rule via the [Image Builder Lifecycle Policies console](https://console.aws.amazon.com/imagebuilder/home#/lifecyclePolicies). The DELETE action supports both age-based and count-based filters.
+**To also delete old AMIs** and their snapshots, add a DELETE rule in the [Image Builder lifecycle policies console](https://console.aws.amazon.com/imagebuilder/home#/lifecyclePolicies). The DELETE action supports age-based and count-based filters.
 
 ## Stack Outputs
 
 | Output | Description |
 |--------|-------------|
-| `PipelineAl2023X8664Arn` | Amazon Linux 2023 x86_64 pipeline ARN |
-| `PipelineAl2023Arm64Arn` | Amazon Linux 2023 arm64 pipeline ARN |
-| `PipelineUbuntu2404X8664Arn` | Ubuntu 24.04 x86_64 pipeline ARN |
-| `PipelineUbuntu2404Arm64Arn` | Ubuntu 24.04 arm64 pipeline ARN |
-| `SsmParameterAl2023X8664` | SSM parameter path for AL2023 x86_64 AMI (when enabled) |
-| `SsmParameterAl2023Arm64` | SSM parameter path for AL2023 arm64 AMI (when enabled) |
-| `SsmParameterUbuntu2404X8664` | SSM parameter path for Ubuntu 24.04 x86_64 AMI (when enabled) |
-| `SsmParameterUbuntu2404Arm64` | SSM parameter path for Ubuntu 24.04 arm64 AMI (when enabled) |
+| `PipelineUbuntu2404X8664Arn` | x86_64 pipeline ARN |
+| `PipelineUbuntu2404Arm64Arn` | arm64 pipeline ARN |
+| `SsmParameterUbuntu2404X8664` | SSM parameter path for the x86_64 AMI (when enabled) |
+| `SsmParameterUbuntu2404Arm64` | SSM parameter path for the arm64 AMI (when enabled) |
 | `LifecyclePolicyArn` | Lifecycle policy ARN (when enabled) |
 
 ## Cost Estimate
 
 | Item | Cost |
 |------|------|
-| Per build (all 4 AMIs) | ~$5-10 USD (EC2 + EBS for ~30-45 min each) |
-| AMI storage | ~100 GB EBS snapshots per AMI |
-| SSM parameters | Minimal |
-| Lambda (SSM updates) | Minimal |
+| Each build | EC2 (c6i.4xlarge or c7g.4xlarge class) and EBS for the length of the build |
+| AMI storage | EBS snapshots of a 100 GB root volume for each AMI |
+| SSM parameters | Standard parameters have no charge |
+| Lambda (SSM updates, trigger) | One short invocation for each build or release |
 
-**Tips:** Use `Manual` builds if you don't need frequent updates. Enable lifecycle policy to deprecate (or delete) old AMIs and reduce snapshot storage costs.
+**Tips:** Use `Manual` builds if you don't need frequent updates. Turn on the lifecycle policy to deprecate (or delete) old AMIs and reduce snapshot storage costs.
 
 ## Troubleshooting
 
 | Problem | Solution |
 |---------|----------|
-| Build fails with "Unable to resolve SSM parameter" | DLAMI may not be available in your region. Check [DLAMI availability](https://docs.aws.amazon.com/dlami/latest/devguide/find-dlami-id.html). |
-| Build fails during component installation | Check [CloudWatch Logs](https://console.aws.amazon.com/cloudwatch/home#logsV2:log-groups$3FlogGroupNameFilter$3D$252Faws$252Fimagebuilder) under `/aws/imagebuilder/` for details. Ensure instances have internet access (NAT Gateway or IGW). |
-| SSM parameters not updating after build | Verify `PublishToSsm=true`. Check Lambda logs at `/aws/lambda/<stack-name>-ssm-update`. |
-| Stack deletion fails | Cancel any in-progress pipeline executions first. You may need to manually delete AMIs created by the pipelines. |
-| DLAMI update trigger not firing | Trigger stack must be in `us-west-2`. Check Lambda logs at `/aws/lambda/<trigger-stack-name>-trigger`. |
+| Build fails to resolve the parent image | The PCS-ready DLAMI may not be available in your Region. Check `aws ssm get-parameter --name /aws/service/pcs/ami/dlami-base-ubuntu2404/x86_64/latest/ami-id`. |
+| Build fails during component installation | Check [CloudWatch Logs](https://console.aws.amazon.com/cloudwatch/home#logsV2:log-groups$3FlogGroupNameFilter$3D$252Faws$252Fimagebuilder) under `/aws/imagebuilder/`. The build instance needs internet access (NAT gateway or internet gateway) to download Enroot and Pyxis from GitHub. |
+| Enroot checksum check fails | The downloaded `.deb` doesn't match the pinned SHA-256 value. Check the values in the Enroot component against the Enroot release. |
+| SSM parameters not updating after build | Check that `PublishToSsm=true`. Check the Lambda logs at `/aws/lambda/<stack-name>-ssm-update`. |
+| Stack deletion fails | Cancel any running pipeline executions first. You may need to delete the AMIs that the pipelines created. |
+| Release trigger not firing | The trigger stack must be in `us-west-2`. Check the Lambda logs at `/aws/lambda/<trigger-stack-name>-trigger`. |
+| `"Include" failed in file /etc/slurm/plugstack.conf` in Slurm logs | Expected on PCS. Slurm still loads the plugins from the active version's `plugstack.conf.d/` directory. |
+| `srun: unrecognized option '--container-image'` | Pyxis didn't load for the cluster's Slurm version. Check that `/etc/aws/pcs/scheduler/slurm-<version>/plugstack.conf.d/pyxis.conf` exists on the node. |
 
 ## Additional Details
 
-### Slurm Version Compatibility
+### How Pyxis is built for each Slurm version
 
-Slurm 24.11, 25.05, and 25.11 are installed for compatibility with any PCS cluster version. The default PATH prioritizes 24.11 (forward-compatible with newer controllers):
+A SPANK plugin such as Pyxis must be compiled against the Slurm release that loads it. The PCS-ready DLAMI has several Slurm versions under `/opt/aws/pcs/scheduler/`, and PCS activates the one that matches your cluster when the instance starts. The Pyxis component follows [Install SPANK plugins on AWS PCS](https://docs.aws.amazon.com/pcs/latest/userguide/spank_install.html) and [Configure SPANK plugins on AWS PCS](https://docs.aws.amazon.com/pcs/latest/userguide/spank_configure.html) in the *AWS PCS User Guide*:
 
-```bash
-# Default: /opt/aws/pcs/scheduler/slurm-24.11/bin is first in PATH
+- It compiles Pyxis once for each `/opt/aws/pcs/scheduler/slurm-<version>/include` directory.
+- It installs each build to `/opt/pyxis/slurm-<version>/`.
+- It writes `pyxis.conf` to `/etc/aws/pcs/scheduler/slurm-<version>/plugstack.conf.d/`.
 
-# To use Slurm 25.05 instead:
-export PATH=/opt/aws/pcs/scheduler/slurm-25.05/bin:$PATH
+The component reads the version list from the image, so a PCS-ready DLAMI release with a new Slurm version gets a matching Pyxis build without template changes.
 
-# To use Slurm 25.11 instead:
-export PATH=/opt/aws/pcs/scheduler/slurm-25.11/bin:$PATH
-```
+### Enroot configuration
+
+The recipe writes `/etc/enroot/enroot.conf` based on the example in the [Pyxis setup guide](https://github.com/NVIDIA/pyxis/wiki/Setup):
+
+| Setting | Value | Why |
+|---------|-------|-----|
+| `ENROOT_RUNTIME_PATH` | `/run/enroot/user-$(id -u)` | Working files on tmpfs |
+| `ENROOT_CACHE_PATH` | `/var/lib/enroot/cache/group-$(id -g)` | Image layer cache on the root volume, kept across jobs |
+| `ENROOT_DATA_PATH` | `/tmp/enroot-data/user-$(id -u)` | Container root file systems |
+| `ENROOT_MOUNT_HOME` | `y` | Home directories are mounted in containers. Add `--no-container-mount-home` to a job to leave them out. The Pyxis example uses `n`. |
+
+On instance types with local NVMe storage, the DLAMI mounts it at `/opt/dlami/nvme`. To put the cache and container file systems there, change `ENROOT_CACHE_PATH` and `ENROOT_DATA_PATH` in the Enroot component, and the matching lines in `/etc/tmpfiles.d/enroot.conf`.
+
+### Instance health checks
+
+AWS PCS [instance health checks](https://docs.aws.amazon.com/pcs/latest/userguide/cng-instance-health-checks.html) for GPU nodes need Slurm 26.05 or later, PCS agent 1.6.0-1 or later, DCGM 4, and the NVIDIA persistence daemon. The PCS-ready DLAMI provides the Slurm version, the agent, and DCGM. This recipe turns on `nvidia-persistenced` at boot. Turn on health checks in the compute node group configuration.
+
+### Update the pinned versions
+
+- **Enroot:** In `EnrootInstallerComponent`, change `ENROOT_VERSION` and the four SHA-256 values. Get the values from the `.deb` files on the [Enroot releases page](https://github.com/NVIDIA/enroot/releases).
+- **Pyxis:** In `PyxisInstallerComponent`, change `PYXIS_VERSION` and `PYXIS_COMMIT`. Get the commit with `git ls-remote https://github.com/NVIDIA/pyxis refs/tags/v<version>`.
+- Increase `SemanticVersion` when you update the stack, so Image Builder creates new component and recipe versions.
 
 ### Source AMIs
 
-Pipelines automatically resolve the latest DLAMI Base GPU images via [AWS public SSM parameters](https://docs.aws.amazon.com/dlami/latest/devguide/find-dlami-id.html):
-
-| OS | Architecture | SSM Parameter |
-|----|--------------|---------------|
-| Amazon Linux 2023 | x86_64 | `/aws/service/deeplearning/ami/x86_64/base-oss-nvidia-driver-gpu-amazon-linux-2023/latest/ami-id` |
-| Amazon Linux 2023 | arm64 | `/aws/service/deeplearning/ami/arm64/base-oss-nvidia-driver-gpu-amazon-linux-2023/latest/ami-id` |
-| Ubuntu 24.04 | x86_64 | `/aws/service/deeplearning/ami/x86_64/base-oss-nvidia-driver-gpu-ubuntu-24.04/latest/ami-id` |
-| Ubuntu 24.04 | arm64 | `/aws/service/deeplearning/ami/arm64/base-oss-nvidia-driver-gpu-ubuntu-24.04/latest/ami-id` |
+| Architecture | SSM Parameter |
+|--------------|---------------|
+| x86_64 | `/aws/service/pcs/ami/dlami-base-ubuntu2404/x86_64/latest/ami-id` |
+| arm64 | `/aws/service/pcs/ami/dlami-base-ubuntu2404/arm64/latest/ami-id` |
 
 ### Extending This Recipe
 
-- **Multi-region distribution:** Modify `DistributionConfig*` resources. See [Distribute AMIs to specific AWS Regions](https://docs.aws.amazon.com/imagebuilder/latest/userguide/distribute-ami-regions.html).
-- **Cross-account sharing:** Add `LaunchPermissionConfiguration` to distribution configs. See [Share AMIs with specific AWS accounts](https://docs.aws.amazon.com/imagebuilder/latest/userguide/cross-account-dist.html).
+- **Add other software:** Add an `AWS::ImageBuilder::Component` and list it in both image recipes.
+- **Multi-Region distribution:** Change the `DistributionConfig*` resources. See [Distribute AMIs to specific AWS Regions](https://docs.aws.amazon.com/imagebuilder/latest/userguide/distribute-ami-regions.html).
+- **Cross-account sharing:** Add `LaunchPermissionConfiguration` to the distribution configurations. See [Share AMIs with specific AWS accounts](https://docs.aws.amazon.com/imagebuilder/latest/userguide/cross-account-dist.html).
 
 ## See Also
 
-- [AWS PCS Documentation](https://docs.aws.amazon.com/pcs/)
-- [DLAMI Developer Guide](https://docs.aws.amazon.com/dlami/)
+- [AWS PCS-ready DLAMI](https://docs.aws.amazon.com/pcs/latest/userguide/working-with_ami_pcs-ready-dlami.html)
+- [AWS PCS documentation](https://docs.aws.amazon.com/pcs/)
+- [Pyxis](https://github.com/NVIDIA/pyxis) and [Enroot](https://github.com/NVIDIA/enroot)
 - [EC2 Image Builder User Guide](https://docs.aws.amazon.com/imagebuilder/)
-- [Image Builder Lifecycle Management](https://docs.aws.amazon.com/imagebuilder/latest/userguide/manage-image-lifecycles.html)
+- [Image Builder lifecycle management](https://docs.aws.amazon.com/imagebuilder/latest/userguide/manage-image-lifecycles.html)

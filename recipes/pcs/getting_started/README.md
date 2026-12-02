@@ -146,7 +146,7 @@ If you update a stack that you created from an earlier version of this template,
 
 AWS PCS can split the cost of each Amazon EC2 instance in your cluster across the Slurm jobs that ran on it. This is [split cost allocation data for AWS PCS](https://docs.aws.amazon.com/pcs/latest/userguide/monitoring-cost-allocation.html). It shows the cost of the CPU, memory, and GPU resources that each job requested, and you can total the cost by job, user, Slurm account, queue, compute node group, node, or cluster.
 
-The cluster doesn't need any extra configuration. AWS PCS produces the data for clusters that run Slurm 25.11 or later, so leave **SlurmVersion** at its default (26.05) or choose 25.11. A cluster that runs Slurm 25.05 doesn't produce it.
+The cluster doesn't need any extra configuration. AWS PCS produces the data for clusters that run Slurm 25.11 or later, which covers both versions that the template offers (25.11 and 26.05).
 
 To see the data:
 

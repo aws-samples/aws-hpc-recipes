@@ -8,7 +8,7 @@ This recipe contains assets to help you implement the recommendations in [_Using
 
 Several files in the [`assets`](assets/) directory will be of use.
 
-* `slurm-24.05-sackd.service` - You can use this template file to create the required `sackd` systemd service for Slurm 24.05. 
-* `slurm-24.11-sackd.service` - You can use this template file to create the required `sackd` systemd service for Slurm 24.11.
-* `slurm-25.05-sackd.service` - You can use this template file to create the required `sackd` systemd service for Slurm 25.05.
 * `slurm-25.11-sackd.service` - You can use this template file to create the required `sackd` systemd service for Slurm 25.11.
+* `slurm-26.05-sackd.service` - You can use this template file to create the required `sackd` systemd service for Slurm 26.05.
+
+Use the file that matches your cluster's Slurm version. Copy it to `/etc/systemd/system/sackd.service`. Slurm versions that have reached AWS PCS end of support have no file. See [Slurm versions in AWS PCS](https://docs.aws.amazon.com/pcs/latest/userguide/slurm-versions.html).
